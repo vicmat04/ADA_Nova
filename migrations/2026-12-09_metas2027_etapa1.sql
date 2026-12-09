@@ -43,30 +43,44 @@ CREATE POLICY "Service Role Full Access Cursos Virtuales" ON informe_cursos_virt
 --    '2026-09' = categorías oficiales nuevas (desde septiembre 2026).
 ALTER TABLE catalogo_categorias ADD COLUMN IF NOT EXISTS vigente_desde TEXT;
 
-INSERT INTO catalogo_categorias (tipo, nombre, orden, vigente_desde) VALUES
-('CAPACITACION', 'Tecnología e Inteligencia Artificial (IA)', 1, '2026-09'),
-('CAPACITACION', 'Tecnología', 2, '2026-09'),
-('CAPACITACION', 'Idiomas', 3, '2026-09'),
-('CAPACITACION', 'Artes y Manualidades', 4, '2026-09'),
-('CAPACITACION', 'Emprendimiento y Desarrollo Laboral', 5, '2026-09'),
-('CAPACITACION', 'Apoyo y Refuerzo Escolar', 6, '2026-09'),
-('CAPACITACION', 'Formación Ciudadana y Comunitaria', 7, '2026-09'),
-('CAPACITACION', 'Belleza y Cuidado Personal', 8, '2026-09'),
-('CAPACITACION', 'Desarrollo Personal y Valores', 9, '2026-09'),
-('CAPACITACION', 'Otras', 10, '2026-09'),
-('ACTIVIDAD', 'Cultural y Artística', 1, '2026-09'),
-('ACTIVIDAD', 'Voluntariado y Servicio Comunitario', 2, '2026-09'),
-('ACTIVIDAD', 'Cívica y Ciudadana', 3, '2026-09'),
-('ACTIVIDAD', 'Recreativa y de Convivencia', 4, '2026-09'),
-('ACTIVIDAD', 'Conmemorativa y Efemérides', 5, '2026-09'),
-('ACTIVIDAD', 'Salud y Bienestar', 6, '2026-09'),
-('ACTIVIDAD', 'Ambiental y Ecológica', 7, '2026-09'),
-('ACTIVIDAD', 'Institucional y Gubernamental', 8, '2026-09'),
-('ACTIVIDAD', 'Deportiva y Vida Activa', 9, '2026-09'),
-('ACTIVIDAD', 'Feria, Exposición y Emprendimiento Comunitario', 10, '2026-09'),
-('ACTIVIDAD', 'Promoción y Participación Comunitaria', 11, '2026-09'),
-('ACTIVIDAD', 'Otras', 12, '2026-09')
-ON CONFLICT (tipo, nombre) DO UPDATE SET vigente_desde = EXCLUDED.vigente_desde;
+-- La tabla real no tiene la restricción UNIQUE(tipo, nombre), así que no se usa ON CONFLICT:
+-- se insertan solo las que faltan y se marca la vigencia de todas las oficiales.
+CREATE TEMP TABLE _categorias_2027 (tipo TEXT, nombre TEXT, orden INTEGER) ON COMMIT DROP;
+INSERT INTO _categorias_2027 (tipo, nombre, orden) VALUES
+('CAPACITACION', 'Tecnología e Inteligencia Artificial (IA)', 1),
+('CAPACITACION', 'Tecnología', 2),
+('CAPACITACION', 'Idiomas', 3),
+('CAPACITACION', 'Artes y Manualidades', 4),
+('CAPACITACION', 'Emprendimiento y Desarrollo Laboral', 5),
+('CAPACITACION', 'Apoyo y Refuerzo Escolar', 6),
+('CAPACITACION', 'Formación Ciudadana y Comunitaria', 7),
+('CAPACITACION', 'Belleza y Cuidado Personal', 8),
+('CAPACITACION', 'Desarrollo Personal y Valores', 9),
+('CAPACITACION', 'Otras', 10),
+('ACTIVIDAD', 'Cultural y Artística', 1),
+('ACTIVIDAD', 'Voluntariado y Servicio Comunitario', 2),
+('ACTIVIDAD', 'Cívica y Ciudadana', 3),
+('ACTIVIDAD', 'Recreativa y de Convivencia', 4),
+('ACTIVIDAD', 'Conmemorativa y Efemérides', 5),
+('ACTIVIDAD', 'Salud y Bienestar', 6),
+('ACTIVIDAD', 'Ambiental y Ecológica', 7),
+('ACTIVIDAD', 'Institucional y Gubernamental', 8),
+('ACTIVIDAD', 'Deportiva y Vida Activa', 9),
+('ACTIVIDAD', 'Feria, Exposición y Emprendimiento Comunitario', 10),
+('ACTIVIDAD', 'Promoción y Participación Comunitaria', 11),
+('ACTIVIDAD', 'Otras', 12);
+
+INSERT INTO catalogo_categorias (tipo, nombre, orden, vigente_desde)
+SELECT n.tipo, n.nombre, n.orden, '2026-09'
+FROM _categorias_2027 n
+WHERE NOT EXISTS (
+    SELECT 1 FROM catalogo_categorias c WHERE c.tipo = n.tipo AND c.nombre = n.nombre
+);
+
+UPDATE catalogo_categorias c
+SET vigente_desde = '2026-09'
+FROM _categorias_2027 n
+WHERE c.tipo = n.tipo AND c.nombre = n.nombre;
 
 -- Refrescar la caché de esquema de PostgREST para que la API vea las columnas nuevas.
 NOTIFY pgrst, 'reload schema';
