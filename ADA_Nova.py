@@ -181,9 +181,9 @@ def format_duration(seconds):
 
 
 # Configuración modificada para rutas más flexibles... versión
-VERSION = "4.0.4.8"
+VERSION = "4.0.5.1"
 VERSION_UI = ".".join(VERSION.split(".")[:3])
-fechaVersion = "04/08/2026"
+fechaVersion = "25/11/2026"
 AUTOR = "A.D.A. © 2026 Víctor Domínguez. Todos los derechos reservados."
 
 # Obtener rutas dinámicas
