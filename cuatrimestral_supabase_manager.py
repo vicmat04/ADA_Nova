@@ -57,6 +57,24 @@ def _texto_opcional(val: Any) -> Optional[str]:
     return texto or None
 
 
+COLUMNAS_NUEVAS_CAPACITACIONES = ("imparte",)
+COLUMNAS_NUEVAS_ACTIVIDADES = ("mes", "horas", "responsable")
+
+
+def _omitir_columnas_vacias(rows: List[Dict[str, Any]], columnas) -> None:
+    """Quita de todas las filas las columnas nuevas que vienen vacías en todas ellas.
+
+    Un informe anterior a septiembre 2026 no usa esas columnas; así su envío es igual
+    al de siempre y no depende de que la migración de Metas 2027 esté aplicada.
+    PostgREST exige las mismas claves en cada fila de un insert masivo, por eso se
+    quita la columna completa o ninguna.
+    """
+    for col in columnas:
+        if all(r.get(col) is None for r in rows):
+            for r in rows:
+                r.pop(col, None)
+
+
 def _horas_opcional(val: Any) -> Optional[float]:
     """Horas nuevas (Metas 2027): None si falta o está vacío; si no, float."""
     if val is None or (isinstance(val, str) and not val.strip()):
@@ -400,7 +418,10 @@ class CuatrimestralSupabaseManager:
                     "orden": idx,
                     "imparte": _texto_opcional(item.get('imparte'))
                 })
-            self._request("informe_capacitaciones", method="POST", data=cap_rows, prefer="return=minimal")
+            _omitir_columnas_vacias(cap_rows, COLUMNAS_NUEVAS_CAPACITACIONES)
+            _, err = self._request("informe_capacitaciones", method="POST", data=cap_rows, prefer="return=minimal")
+            if err:
+                return False, f"Error guardando capacitaciones en Supabase: {err}"
 
         # 3. Borrar e insertar Servicios
         self._request(f"informe_servicios?infoplaza_numero=eq.{infoplaza_numero}&anio=eq.{anio}&cuatrimestre=eq.{cuatrimestre}", method="DELETE")
@@ -438,7 +459,10 @@ class CuatrimestralSupabaseManager:
                     "horas": _horas_opcional(item.get('horas')),
                     "responsable": _texto_opcional(item.get('responsable'))
                 })
-            self._request("informe_otras_actividades", method="POST", data=act_rows, prefer="return=minimal")
+            _omitir_columnas_vacias(act_rows, COLUMNAS_NUEVAS_ACTIVIDADES)
+            _, err = self._request("informe_otras_actividades", method="POST", data=act_rows, prefer="return=minimal")
+            if err:
+                return False, f"Error guardando actividades en Supabase: {err}"
 
         # 5. Borrar e insertar Cursos Virtuales (solo si el llamador los envía)
         if cursos_virtuales is not None:
@@ -460,7 +484,9 @@ class CuatrimestralSupabaseManager:
                         "observaciones": format_title_case(item.get('observaciones', '')),
                         "orden": idx
                     })
-                self._request("informe_cursos_virtuales", method="POST", data=cv_rows, prefer="return=minimal")
+                _, err = self._request("informe_cursos_virtuales", method="POST", data=cv_rows, prefer="return=minimal")
+                if err:
+                    return False, f"Error guardando cursos virtuales en Supabase: {err}"
 
         return True, None
 

@@ -306,7 +306,7 @@ class PayloadsSupabaseTests(unittest.TestCase):
         self.assertEqual(self.fake.posts("informe_otras_actividades")[0][2][0]["categoria"],
                          "Feria, Exposición y Emprendimiento Comunitario")
 
-    def test_push_fila_antigua_lleva_claves_nuevas_en_none_y_columnas_viejas_igual(self):
+    def test_push_fila_antigua_envia_el_mismo_payload_que_antes(self):
         caps = [{"mes": "mayo", "categoria": "ofimática básica", "tema": "excel", "participantes": 12,
                  "horas": 3.5, "observaciones": "obs"}]
         acts = [{"categoria": "ferias", "actividad": "feria", "participantes": 40, "observaciones": ""}]
@@ -316,12 +316,30 @@ class PayloadsSupabaseTests(unittest.TestCase):
         self.assertEqual(cap, {
             "informe_id": 99, "infoplaza_numero": 12, "anio": 2026, "cuatrimestre": 2,
             "mes": "Mayo", "categoria": "Ofimática Básica", "tema": "Excel", "participantes": 12,
-            "horas": 3.5, "observaciones": "Obs", "orden": 1, "imparte": None})
+            "horas": 3.5, "observaciones": "Obs", "orden": 1})
         act = self.fake.posts("informe_otras_actividades")[0][2][0]
         self.assertEqual(act, {
             "informe_id": 99, "infoplaza_numero": 12, "anio": 2026, "cuatrimestre": 2,
             "categoria": "Ferias", "actividad": "Feria", "participantes": 40, "observaciones": "",
-            "orden": 1, "mes": None, "horas": None, "responsable": None})
+            "orden": 1})
+
+    def test_push_mezcla_quita_solo_columnas_vacias_en_todas_las_filas(self):
+        caps = [{"mes": "Octubre", "categoria": "Tecnología", "tema": "a", "imparte": "Dinamizador"},
+                {"mes": "Octubre", "categoria": "Tecnología", "tema": "b"}]
+        self.mgr.push_informe_full(12, 2026, 3, HEADER, caps, [], [])
+        filas = self.fake.posts("informe_capacitaciones")[0][2]
+        self.assertEqual([f["imparte"] for f in filas], ["Dinamizador", None])
+
+    def test_push_devuelve_error_si_falla_el_insert(self):
+        def falla_post(endpoint, method="GET", data=None, prefer=None):
+            if method == "POST" and endpoint == "informe_capacitaciones":
+                return None, "PGRST204 column imparte not found"
+            return self.fake(endpoint, method, data, prefer)
+        caps = [{"mes": "Octubre", "categoria": "Tecnología", "tema": "a", "imparte": "Dinamizador"}]
+        with patch.object(self.mgr, "_request", falla_post):
+            ok, err = self.mgr.push_informe_full(12, 2026, 3, HEADER, caps, [], [])
+        self.assertFalse(ok)
+        self.assertIn("PGRST204", err)
 
     def test_push_sin_cursos_no_toca_la_tabla_de_cursos(self):
         self.mgr.push_informe_full(12, 2026, 2, HEADER, [], [], [])
