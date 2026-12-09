@@ -14,6 +14,8 @@ import urllib.parse
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Tuple
 
+import metas2027_reglas
+
 # Las credenciales de Supabase ahora se cargan desde supabase_credentials.json
 # para evitar exponer la clave service_role en el código fuente.
 
@@ -41,6 +43,36 @@ def format_title_case(val: Optional[str]) -> str:
         return ""
     # Capitalizar cada palabra respetando palabras compuestas
     return " ".join([word.capitalize() for word in val_str.split()])
+
+
+def _texto_opcional(val: Any) -> Optional[str]:
+    """Campos de opción cerrada (Metas 2027): None si falta o está vacío; si no, el texto exacto.
+
+    No se aplica Mayúscula Inicial: «Institución aliada» o «PruébaT» deben volver iguales
+    a como se eligieron para que los puntajes y los filtros sigan coincidiendo.
+    """
+    if val is None:
+        return None
+    texto = str(val).strip()
+    return texto or None
+
+
+def _horas_opcional(val: Any) -> Optional[float]:
+    """Horas nuevas (Metas 2027): None si falta o está vacío; si no, float."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None
+    return float(val)
+
+
+def _formatear_categoria(val: Optional[str]) -> str:
+    """Mayúscula Inicial, salvo que sea una categoría oficial 2027 (se conserva tal cual).
+
+    Las categorías anteriores a septiembre 2026 no cambian: format_title_case.
+    """
+    texto = str(val).strip() if val else ""
+    if texto in metas2027_reglas.CATEGORIAS_CAPACITACION or texto in metas2027_reglas.CATEGORIAS_ACTIVIDAD:
+        return texto
+    return format_title_case(val)
 
 
 class CuatrimestralSupabaseManager:
@@ -295,11 +327,15 @@ class CuatrimestralSupabaseManager:
         header_data: Dict[str, Any],
         capacitaciones: List[Dict[str, Any]],
         servicios: List[Dict[str, Any]],
-        otras_actividades: List[Dict[str, Any]]
+        otras_actividades: List[Dict[str, Any]],
+        cursos_virtuales: Optional[List[Dict[str, Any]]] = None
     ) -> Tuple[bool, Optional[str]]:
         """
         Sincroniza/sube un informe cuatrimestral completo a Supabase.
         Aplica formateo de Mayúscula Inicial en todos los nombres y textos.
+
+        `cursos_virtuales=None` no toca la tabla de cursos virtuales; una lista (incluso
+        vacía) reemplaza los del período, igual que las demás tablas del informe.
         """
         # 1. Upsert Header
         header_payload = {
@@ -356,12 +392,13 @@ class CuatrimestralSupabaseManager:
                     "anio": int(anio),
                     "cuatrimestre": int(cuatrimestre),
                     "mes": format_title_case(item.get('mes', '')),
-                    "categoria": format_title_case(item.get('categoria', '')),
+                    "categoria": _formatear_categoria(item.get('categoria', '')),
                     "tema": format_title_case(item.get('tema', '')),
                     "participantes": int(item.get('participantes', 0)),
                     "horas": float(item.get('horas', 0)),
                     "observaciones": format_title_case(item.get('observaciones', '')),
-                    "orden": idx
+                    "orden": idx,
+                    "imparte": _texto_opcional(item.get('imparte'))
                 })
             self._request("informe_capacitaciones", method="POST", data=cap_rows, prefer="return=minimal")
 
@@ -392,13 +429,38 @@ class CuatrimestralSupabaseManager:
                     "infoplaza_numero": int(infoplaza_numero),
                     "anio": int(anio),
                     "cuatrimestre": int(cuatrimestre),
-                    "categoria": format_title_case(item.get('categoria', '')),
+                    "categoria": _formatear_categoria(item.get('categoria', '')),
                     "actividad": format_title_case(item.get('actividad', '')),
                     "participantes": int(item.get('participantes', 0)),
                     "observaciones": format_title_case(item.get('observaciones', '')),
-                    "orden": idx
+                    "orden": idx,
+                    "mes": format_title_case(item.get('mes')) or None,
+                    "horas": _horas_opcional(item.get('horas')),
+                    "responsable": _texto_opcional(item.get('responsable'))
                 })
             self._request("informe_otras_actividades", method="POST", data=act_rows, prefer="return=minimal")
+
+        # 5. Borrar e insertar Cursos Virtuales (solo si el llamador los envía)
+        if cursos_virtuales is not None:
+            self._request(f"informe_cursos_virtuales?infoplaza_numero=eq.{infoplaza_numero}&anio=eq.{anio}&cuatrimestre=eq.{cuatrimestre}", method="DELETE")
+            if cursos_virtuales:
+                cv_rows = []
+                for idx, item in enumerate(cursos_virtuales, start=1):
+                    cv_rows.append({
+                        "informe_id": informe_id,
+                        "infoplaza_numero": int(infoplaza_numero),
+                        "anio": int(anio),
+                        "cuatrimestre": int(cuatrimestre),
+                        "mes": format_title_case(item.get('mes', '')),
+                        "categoria": _formatear_categoria(item.get('categoria', '')),
+                        "curso": format_title_case(item.get('curso', '')),
+                        "plataforma": _texto_opcional(item.get('plataforma')),
+                        "horas": float(item.get('horas') or 0),
+                        "participante": _texto_opcional(item.get('participante')),
+                        "observaciones": format_title_case(item.get('observaciones', '')),
+                        "orden": idx
+                    })
+                self._request("informe_cursos_virtuales", method="POST", data=cv_rows, prefer="return=minimal")
 
         return True, None
 
@@ -423,7 +485,7 @@ class CuatrimestralSupabaseManager:
         """Crea o actualiza una categoría en Supabase de forma segura e inteligente por (tipo, nombre)."""
         try:
             tipo = cat_data.get('tipo', 'CAPACITACION')
-            nombre = format_title_case(cat_data.get('nombre', ''))
+            nombre = _formatear_categoria(cat_data.get('nombre', ''))
             desc = format_title_case(cat_data.get('descripcion', ''))
             activo = bool(cat_data.get('activo', True))
             orden = int(cat_data.get('orden', 0))
@@ -435,6 +497,11 @@ class CuatrimestralSupabaseManager:
                 "activo": activo,
                 "orden": orden
             }
+            # Vigencia (Metas 2027): solo se envía cuando la categoría la trae, para no
+            # exigir la columna en la nube a las categorías anteriores a septiembre 2026.
+            vigente_desde = _texto_opcional(cat_data.get('vigente_desde'))
+            if vigente_desde:
+                payload["vigente_desde"] = vigente_desde
 
             # Buscar primero en Supabase si ya existe la categoría con ese tipo y nombre
             nombre_encoded = urllib.parse.quote(nombre)
@@ -534,11 +601,17 @@ class CuatrimestralSupabaseManager:
         res_act, _ = self._request(ep_act, method="GET")
         otras_actividades = res_act if isinstance(res_act, list) else []
 
+        # 5. Descargamos cursos virtuales (si la nube aún no tiene la tabla, queda vacío)
+        ep_cv = f"informe_cursos_virtuales?infoplaza_numero=eq.{infoplaza_numero}&anio=eq.{anio}&cuatrimestre=eq.{cuatrimestre}&order=orden.asc"
+        res_cv, _ = self._request(ep_cv, method="GET")
+        cursos_virtuales = res_cv if isinstance(res_cv, list) else []
+
         return {
             "header": header,
             "capacitaciones": capacitaciones,
             "servicios": servicios,
-            "otras_actividades": otras_actividades
+            "otras_actividades": otras_actividades,
+            "cursos_virtuales": cursos_virtuales
         }, None
 
     # =========================================================================
