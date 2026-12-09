@@ -19,7 +19,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 Rules module `metas2027_reglas.py` (pure points/categories) + tests | S4, S5 | inline, test-first | — |
+| T1 Rules module `metas2027_reglas.py` (pure points/categories) + tests | S4, S5 | inline, test-first | b0f3d87 |
 | T2 Data: Supabase migration SQL + SQLite migration + manager payloads | S1–S4, S9 | inline; Risk item 1/3 → own commit + verify | — |
 | T3 Capacitaciones tab: Imparte, min 1 h, default 5, categories by period, points column | S1, S4–S6, S8 | inline | — |
 | T4 Actividades tab: Mes, Duración, Responsable, points column | S2, S4–S6, S8 | inline | — |
@@ -32,3 +32,4 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 - L1 (2026-12-09) User: "si, arranca." — after agreeing to implement the proposal in the app on a branch, next phase 4.1.0.0, plan by parts to review each one.
 - L2 Exploration: informe tabs `informe_cuatrimestral_module.py:1397-1422`; Capacitaciones form `1640-1747`, Actividades `1800-1875` (no month field); edit via double-click already exists; categories from SQLite `get_catalogo_categorias_local`, synced from Supabase `catalogo_categorias`; push payloads `cuatrimestral_supabase_manager.py:348-401`; SQLite migration via PRAGMA/ALTER `database_manager.py:355-376`; `export_consolidado_nacional.py` reads `select=*`.
 - L3 (2026-12-09) Decisions: certificado "Sin certificado por ahora"; Supabase changes "Lo aplica el agente" (needs DDL-capable credentials + prior backup); old categories "No migrar; que el Dinamizador las corrija"; points per record "Sí, desde la Etapa 1".
+- L4 (2026-12-09) App credentials are REST-only (no DDL). User chose "Lo corro yo en el SQL Editor (recomendado)": user runs `migrations/2026-12-09_metas2027_etapa1.sql` in Supabase SQL Editor. T1 done in b0f3d87.
