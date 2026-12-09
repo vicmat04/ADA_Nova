@@ -21,7 +21,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 |---|---|---|---|
 | T1 Rules module `metas2027_reglas.py` (pure points/categories) + tests | S4, S5 | inline, test-first | b0f3d87 |
 | T2 Data: Supabase migration SQL + SQLite migration + manager payloads | S1–S4, S9 | worker + verify (Risk item 3) | ec42dd2, 6215bb5, c206fdb |
-| T3 Capacitaciones tab: Imparte, min 1 h, default 5, categories by period, points column | S1, S4–S6, S8 | inline | — |
+| T3 Capacitaciones tab: Imparte, min 1 h, default 5, categories by period, points column | S1, S4–S6, S8 | worker (assess medium, no review due) | 3bf225d |
 | T4 Actividades tab: Mes, Duración, Responsable, points column | S2, S4–S6, S8 | inline | — |
 | T5 Cursos Virtuales tab | S3, S5, S6 | inline | — |
 | T6 Month summary strip | S7 | inline | — |
