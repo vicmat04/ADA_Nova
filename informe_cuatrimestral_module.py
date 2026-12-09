@@ -85,21 +85,26 @@ def categorias_capacitacion_para_periodo(categorias: List[Dict[str, Any]], usa_2
     return resultado
 
 
-def es_categoria_anterior(categoria: Any) -> bool:
-    """True si la categoría de una capacitación no es una de las 10 oficiales."""
-    return not metas2027_reglas.es_categoria_vigente("CAPACITACION", str(categoria or "").strip())
+def es_categoria_anterior(categoria: Any, tipo: str = "CAPACITACION") -> bool:
+    """True si la categoría no es una de las oficiales de su tipo (10 de capacitación, 12 de actividad)."""
+    return not metas2027_reglas.es_categoria_vigente(tipo, str(categoria or "").strip())
 
 
-def etiqueta_categoria_tabla(categoria: str, usa_2027: bool) -> str:
+def etiqueta_categoria_tabla(categoria: str, usa_2027: bool, tipo: str = "CAPACITACION") -> str:
     """Texto de la celda de categoría: en 2027 marca las categorías anteriores."""
-    if usa_2027 and es_categoria_anterior(categoria):
+    if usa_2027 and es_categoria_anterior(categoria, tipo):
         return f"{categoria}{SUFIJO_CATEGORIA_ANTERIOR}"
     return categoria
 
 
-def texto_imparte(imparte: Any) -> str:
-    texto = str(imparte).strip() if imparte is not None else ""
+def texto_o_falta(valor: Any) -> str:
+    """Texto de una celda de campo nuevo: el valor, o «Falta completar» si el registro no lo trae."""
+    texto = str(valor).strip() if valor is not None else ""
     return texto or TEXTO_IMPARTE_FALTANTE
+
+
+def texto_imparte(imparte: Any) -> str:
+    return texto_o_falta(imparte)
 
 
 def puntos_meta_capacitacion(cap: Dict[str, Any]) -> tuple:
@@ -113,6 +118,74 @@ def validar_capacitacion_2027(imparte: Optional[str], horas: Any) -> Optional[st
     """Mensaje de error de los campos nuevos (Imparte obligatorio, mínimo 1 hora) o None si es válido."""
     if imparte not in metas2027_reglas.IMPARTE_OPCIONES:
         return MSG_IMPARTE_OBLIGATORIO
+    if not metas2027_reglas.horas_validas(horas):
+        return MSG_HORAS_MINIMAS
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Actividades · Metas 2027 (desde septiembre 2026): ayudantes puros
+# ---------------------------------------------------------------------------
+MSG_RESPONSABLE_OBLIGATORIO = "Por favor seleccione el responsable de la actividad (Dinamizador o Institución aliada)."
+MSG_MES_OBLIGATORIO = "Por favor seleccione el mes de la actividad."
+TOOLTIP_CAMPO_ACTIVIDAD_FALTANTE = "Falta completar este dato. Haga doble clic para editar el registro y completarlo."
+
+# Valores reales de cada fila de la tabla de actividades (la celda puede mostrar «Falta completar»
+# o la categoría marcada, y en períodos anteriores esas columnas ni existen). Van en la celda de categoría.
+ROL_ACT_MES_REAL = Qt.UserRole + 2
+ROL_ACT_HORAS_REAL = Qt.UserRole + 3
+ROL_ACT_RESPONSABLE_REAL = Qt.UserRole + 4
+
+
+def columnas_actividades(usa_2027: bool) -> List[tuple]:
+    """Columnas (clave, encabezado) de la tabla de actividades según el período."""
+    cols = []
+    if usa_2027:
+        cols.append(("mes", "Mes"))
+    cols += [("categoria", "Categoría"), ("actividad", "Otras Actividades / Eventos")]
+    if usa_2027:
+        cols.append(("responsable", "Responsable"))
+    cols.append(("participantes", "Total Participantes"))
+    if usa_2027:
+        cols += [("horas", "Duración (horas)"), ("puntos", "Puntos meta")]
+    cols += [("observaciones", "Observaciones"), ("accion", "Acción")]
+    return cols
+
+
+def categorias_actividad_para_periodo(categorias: List[Dict[str, Any]], usa_2027: bool) -> List[Dict[str, Any]]:
+    """Categorías de actividad que ofrece el combo: oficiales en 2027, antiguas en períodos anteriores."""
+    return categorias_capacitacion_para_periodo(categorias, usa_2027)
+
+
+def texto_horas_actividad(horas: Any) -> str:
+    """Texto de la celda de duración: el número, o «Falta completar» si el registro no la trae."""
+    try:
+        return str(float(horas))
+    except (TypeError, ValueError):
+        return TEXTO_IMPARTE_FALTANTE
+
+
+def campos_nuevos_actividad(act: Dict[str, Any]) -> tuple:
+    """(mes, horas, responsable) de un registro, normalizados; lo que falta queda en None."""
+    mes = format_title_case(act.get('mes')) or None
+    try:
+        horas = float(act.get('horas'))
+    except (TypeError, ValueError):
+        horas = None
+    responsable = str(act.get('responsable') or '').strip() or None
+    return mes, horas, responsable
+
+
+def puntos_meta_actividad(act: Dict[str, Any]) -> tuple:
+    """(total, tooltip) de puntos meta de un registro; lo que falte suma 0."""
+    p = metas2027_reglas.puntos_actividad(act.get('horas'), act.get('responsable'))
+    return p.total, metas2027_reglas.desglose(p, "responsable")
+
+
+def validar_actividad_2027(responsable: Optional[str], horas: Any) -> Optional[str]:
+    """Mensaje de error de los campos nuevos (Responsable obligatorio, mínimo 1 hora) o None si es válido."""
+    if responsable not in metas2027_reglas.RESPONSABLE_OPCIONES:
+        return MSG_RESPONSABLE_OBLIGATORIO
     if not metas2027_reglas.horas_validas(horas):
         return MSG_HORAS_MINIMAS
     return None
@@ -1541,17 +1614,16 @@ class InformeCuatrimestralWidget(QWidget):
             self.combo_act_categoria.blockSignals(True)
             self.combo_act_categoria.clear()
             self.combo_act_categoria.addItem("-- Seleccionar Categoría --")
-            for c in acts_cats:
-                if c.get('activo', True):
-                    nombre = c.get('nombre', '')
-                    desc   = (c.get('descripcion') or '').strip()
-                    self.combo_act_categoria.addItem(nombre)
-                    idx = self.combo_act_categoria.count() - 1
-                    self.combo_act_categoria.setItemData(
-                        idx,
-                        f"📝 {desc}" if desc else "Sin descripción",
-                        Qt.ToolTipRole
-                    )
+            for c in categorias_actividad_para_periodo(acts_cats, self._periodo_usa_reglas_2027()):
+                nombre = c.get('nombre', '')
+                desc   = (c.get('descripcion') or '').strip()
+                self.combo_act_categoria.addItem(nombre)
+                idx = self.combo_act_categoria.count() - 1
+                self.combo_act_categoria.setItemData(
+                    idx,
+                    f"📝 {desc}" if desc else "Sin descripción",
+                    Qt.ToolTipRole
+                )
             idx = self.combo_act_categoria.findText(curr_text)
             if idx >= 0:
                 self.combo_act_categoria.setCurrentIndex(idx)
@@ -1940,6 +2012,9 @@ class InformeCuatrimestralWidget(QWidget):
         self.form_box_act = QGroupBox("➕ Agregar Nueva Actividad Especial")
         form_layout = QHBoxLayout(self.form_box_act)
 
+        self.combo_act_mes = QComboBox()
+        self.combo_act_mes.setFixedWidth(95)
+
         self.combo_act_categoria = QComboBox()
         self.combo_act_categoria.setMinimumWidth(160)
 
@@ -1960,6 +2035,21 @@ class InformeCuatrimestralWidget(QWidget):
         self.spin_act_part.setFixedWidth(75)
         self.spin_act_part.setToolTip("Total de participantes (opcional)")
 
+        # Responsable y Duración (Metas 2027): solo visibles en períodos desde septiembre 2026
+        self.combo_act_responsable = QComboBox()
+        self.combo_act_responsable.addItem("Seleccione…")
+        for opcion in metas2027_reglas.RESPONSABLE_OPCIONES:
+            self.combo_act_responsable.addItem(opcion)
+        self.combo_act_responsable.setMinimumWidth(130)
+
+        self.spin_act_horas = QDoubleSpinBox()
+        self.spin_act_horas.setDecimals(1)
+        self.spin_act_horas.setRange(0, 500)
+        self.spin_act_horas.setSingleStep(0.5)
+        self.spin_act_horas.setValue(self.HORAS_POR_DEFECTO_ACT)
+        self.spin_act_horas.setFixedWidth(75)
+        self.spin_act_horas.setToolTip("Duración en horas (mínimo 1; admite medias horas, por ejemplo 1.5)")
+
         self.txt_act_obs = QLineEdit()
         self.txt_act_obs.setPlaceholderText("Observaciones de la actividad")
         self.txt_act_obs.editingFinished.connect(lambda: self.txt_act_obs.setText(format_title_case(self.txt_act_obs.text())))
@@ -1975,19 +2065,28 @@ class InformeCuatrimestralWidget(QWidget):
         self.btn_cancelar_edit_act.clicked.connect(self._cancelar_edicion_act)
         self.btn_cancelar_edit_act.setVisible(False)
 
+        self.lbl_act_mes = QLabel("Mes:")
         self.lbl_act_cat = QLabel("Categoría:")
         self.lbl_act_cat.setStyleSheet("font-weight: normal; font-size: 13px;")
         self.lbl_act_nom = QLabel("Actividad:")
+        self.lbl_act_responsable = QLabel("Responsable:")
         self.lbl_act_part = QLabel("Participantes:")
+        self.lbl_act_horas = QLabel("Duración (horas):")
         self.lbl_act_obs = QLabel("Obs:")
 
+        form_layout.addWidget(self.lbl_act_mes)
+        form_layout.addWidget(self.combo_act_mes)
         form_layout.addWidget(self.lbl_act_cat)
         form_layout.addWidget(self.combo_act_categoria)
         form_layout.addWidget(self.btn_gestion_cat_act)
         form_layout.addWidget(self.lbl_act_nom)
         form_layout.addWidget(self.txt_act_nombre, 3)
+        form_layout.addWidget(self.lbl_act_responsable)
+        form_layout.addWidget(self.combo_act_responsable)
         form_layout.addWidget(self.lbl_act_part)
         form_layout.addWidget(self.spin_act_part, 0)
+        form_layout.addWidget(self.lbl_act_horas)
+        form_layout.addWidget(self.spin_act_horas)
         form_layout.addWidget(self.lbl_act_obs)
         form_layout.addWidget(self.txt_act_obs, 3)
         form_layout.addWidget(self.btn_add_act)
@@ -1996,15 +2095,9 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self.form_box_act)
 
         self.table_act = QTableWidget()
-        self.table_act.setColumnCount(5)
-        self.table_act.setHorizontalHeaderLabels(["Categoría", "Otras Actividades / Eventos", "Total Participantes", "Observaciones", "Acción"])
-        self.table_act.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table_act.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table_act.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        self.table_act.setColumnWidth(2, 140)
-        self.table_act.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table_act.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
-        self.table_act.setColumnWidth(4, 125)
+        self._act_cols = {}
+        self._act_usa_2027 = None
+        self._configurar_tabla_act(self._periodo_usa_reglas_2027())
         self.table_act.verticalHeader().setVisible(False)
         self.table_act.verticalHeader().setDefaultSectionSize(40)
         self.table_act.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -2012,9 +2105,85 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_act.doubleClicked.connect(self._on_table_act_double_clicked)
 
         self.edit_row_act_idx = None
+        self._llenar_combo_meses_act()
+        self._aplicar_formulario_act(self._periodo_usa_reglas_2027())
 
         layout.addWidget(self.table_act)
         return widget
+
+    # --- Actividades: modo por período (Metas 2027) ---
+
+    HORAS_POR_DEFECTO_ACT = 1
+
+    def _col_act(self, clave: str) -> Optional[int]:
+        """Índice de columna de la tabla de actividades para `clave` (None si no existe en este período)."""
+        return self._act_cols.get(clave)
+
+    def _participantes_por_defecto_act(self) -> int:
+        """Participantes que trae el formulario: 5 desde septiembre 2026, 0 como siempre antes."""
+        return metas2027_reglas.PARTICIPANTES_POR_DEFECTO if self._periodo_usa_reglas_2027() else 0
+
+    def _llenar_combo_meses_act(self):
+        """Meses del cuatrimestre seleccionado en el combo de actividades."""
+        self.combo_act_mes.clear()
+        for m in MESES_CUATRIMESTRE.get(self.current_cuatrimestre, []):
+            self.combo_act_mes.addItem(m)
+
+    def _configurar_tabla_act(self, usa_2027: bool):
+        """Define columnas y anchos de la tabla de actividades; hasta agosto 2026 son las 5 de siempre."""
+        columnas = columnas_actividades(usa_2027)
+        self._act_usa_2027 = usa_2027
+        self._act_cols = {clave: i for i, (clave, _) in enumerate(columnas)}
+        self.table_act.setColumnCount(len(columnas))
+        self.table_act.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
+        header = self.table_act.horizontalHeader()
+        modos = {
+            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "actividad": (QHeaderView.Stretch, None), "responsable": (QHeaderView.ResizeToContents, None),
+            "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, 130),
+            "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
+            "accion": (QHeaderView.Fixed, 125),
+        }
+        for clave, idx in self._act_cols.items():
+            modo, ancho = modos[clave]
+            header.setSectionResizeMode(idx, modo)
+            if ancho:
+                self.table_act.setColumnWidth(idx, ancho)
+
+    def _restablecer_formulario_act(self):
+        """Deja el formulario de actividades en blanco, con los valores por defecto del período."""
+        self.combo_act_categoria.setCurrentIndex(0)
+        self.txt_act_nombre.clear()
+        self.spin_act_part.setValue(self._participantes_por_defecto_act())
+        self.txt_act_obs.clear()
+        self.combo_act_responsable.setCurrentIndex(0)
+        self.spin_act_horas.setValue(self.HORAS_POR_DEFECTO_ACT)
+        if self.combo_act_mes.currentIndex() < 0 and self.combo_act_mes.count():
+            self.combo_act_mes.setCurrentIndex(0)
+
+    def _aplicar_formulario_act(self, usa_2027: bool):
+        """Muestra u oculta Mes, Responsable y Duración según el período y restablece el formulario."""
+        for widget in (self.lbl_act_mes, self.combo_act_mes, self.lbl_act_responsable,
+                       self.combo_act_responsable, self.lbl_act_horas, self.spin_act_horas):
+            widget.setVisible(usa_2027)
+        self._restablecer_formulario_act()
+
+    def _on_periodo_actividades(self):
+        """Al cambiar el período: cancela ediciones y ajusta columnas y formulario.
+
+        Las categorías las recarga `_on_periodo_capacitaciones` (cargar_catalogos_categorias llena ambos combos).
+        """
+        usa_2027 = self._periodo_usa_reglas_2027()
+        if getattr(self, 'edit_row_act_idx', None) is not None:
+            self._cancelar_edicion_act()
+        if usa_2027 != self._act_usa_2027:
+            self._updating_table_act = True
+            try:
+                self.table_act.setRowCount(0)
+                self._configurar_tabla_act(usa_2027)
+            finally:
+                self._updating_table_act = False
+        self._aplicar_formulario_act(usa_2027)
 
 
     def _crear_tab_rendimiento(self) -> QWidget:
@@ -2289,7 +2458,8 @@ class InformeCuatrimestralWidget(QWidget):
                     getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None), getattr(self, 'lbl_cap_mes', None),
                     getattr(self, 'lbl_cap_tema', None), getattr(self, 'lbl_cap_imparte', None), getattr(self, 'lbl_cap_part', None), getattr(self, 'lbl_cap_hrs', None),
                     getattr(self, 'lbl_cap_obs', None), getattr(self, 'lbl_srv_info', None), getattr(self, 'lbl_act_info', None),
-                    getattr(self, 'lbl_act_nom', None), getattr(self, 'lbl_act_part', None), getattr(self, 'lbl_act_obs', None)]:
+                    getattr(self, 'lbl_act_nom', None), getattr(self, 'lbl_act_part', None), getattr(self, 'lbl_act_obs', None),
+                    getattr(self, 'lbl_act_mes', None), getattr(self, 'lbl_act_responsable', None), getattr(self, 'lbl_act_horas', None)]:
             if lbl: lbl.setStyleSheet(lbl_style)
 
         if hasattr(self, 'lbl_firmas_note'):
@@ -2315,7 +2485,9 @@ class InformeCuatrimestralWidget(QWidget):
                     getattr(self, 'combo_cap_tema', None), getattr(self, 'combo_cap_imparte', None), getattr(self, 'spin_cap_part', None),
                     getattr(self, 'spin_cap_horas', None), getattr(self, 'txt_cap_obs', None),
                     getattr(self, 'txt_act_nombre', None), getattr(self, 'spin_act_part', None),
-                    getattr(self, 'txt_act_obs', None), getattr(self, 'spin_pcs', None)]:
+                    getattr(self, 'txt_act_obs', None), getattr(self, 'spin_pcs', None),
+                    getattr(self, 'combo_act_mes', None), getattr(self, 'combo_act_responsable', None),
+                    getattr(self, 'spin_act_horas', None)]:
             if inp: inp.setStyleSheet(input_style)
 
         # 6. Tablas
@@ -2492,6 +2664,8 @@ class InformeCuatrimestralWidget(QWidget):
         meses = MESES_CUATRIMESTRE.get(self.current_cuatrimestre, [])
         for m in meses:
             self.combo_cap_mes.addItem(m)
+        if hasattr(self, 'combo_act_mes'):
+            self._llenar_combo_meses_act()
 
     def actualizar_encabezado_titulo(self):
         """Actualiza el título principal y subtítulo del encabezado con formato dinámico acordado."""
@@ -2554,6 +2728,7 @@ class InformeCuatrimestralWidget(QWidget):
         """Se activa al cambiar Año o Cuatrimestre."""
         self.current_anio = self.spin_anio.value()
         self.current_cuatrimestre = self.combo_cuat.currentData()
+        self._on_periodo_actividades()
         self._on_periodo_capacitaciones()
         self.actualizar_combo_meses()
         self.actualizar_encabezado_titulo()
@@ -2601,7 +2776,7 @@ class InformeCuatrimestralWidget(QWidget):
             if hasattr(self, 'txt_cap_obs'): self.txt_cap_obs.clear()
             if hasattr(self, 'txt_act_nombre'): self.txt_act_nombre.clear()
             if hasattr(self, 'txt_act_obs'): self.txt_act_obs.clear()
-            if hasattr(self, 'spin_act_part'): self.spin_act_part.setValue(0)
+            if hasattr(self, 'spin_act_part'): self.spin_act_part.setValue(self._participantes_por_defecto_act())
 
             if hasattr(self, 'table_cap'): self.table_cap.setRowCount(0)
             if hasattr(self, 'table_srv'): self.table_srv.setRowCount(0)
@@ -3636,12 +3811,18 @@ class InformeCuatrimestralWidget(QWidget):
         self._updating_table_act = True
         self.table_act.blockSignals(True)
         try:
+            usa_2027 = self._periodo_usa_reglas_2027()
+            if usa_2027 != self._act_usa_2027:
+                self._configurar_tabla_act(usa_2027)
+                self._aplicar_formulario_act(usa_2027)
+            col = self._act_cols
+            color_aviso = QColor("#fbbf24") if self.is_dark_mode else QColor("#b45309")
             self.table_act.setRowCount(0)
             for act in actividades:
                 row = self.table_act.rowCount()
                 self.table_act.insertRow(row)
 
-                cat = format_title_case(act.get('categoria', ''))
+                cat = _formatear_categoria(act.get('categoria', '')) if usa_2027 else format_title_case(act.get('categoria', ''))
                 nom = format_title_case(act.get('actividad', ''))
                 part_val = act.get('participantes', 0)
                 try:
@@ -3650,11 +3831,20 @@ class InformeCuatrimestralWidget(QWidget):
                     part_int = 0
                 part_str = str(part_int) if part_int > 0 else ""
                 obs = format_title_case(act.get('observaciones', ''))
+                # Campos nuevos: viajan en la fila aunque el período no tenga esas columnas
+                mes, horas, responsable = campos_nuevos_actividad(act)
 
-                item_cat = QTableWidgetItem(cat)
+                item_cat = QTableWidgetItem(etiqueta_categoria_tabla(cat, usa_2027, "ACTIVIDAD"))
                 item_nom = QTableWidgetItem(nom)
                 item_part = QTableWidgetItem(part_str)
                 item_obs = QTableWidgetItem(obs)
+
+                # Valores reales de la fila: la celda puede mostrar texto marcado («categoría anterior»,
+                # «Falta completar»)
+                item_cat.setData(ROL_CATEGORIA_REAL, cat)
+                item_cat.setData(ROL_ACT_MES_REAL, mes)
+                item_cat.setData(ROL_ACT_HORAS_REAL, horas)
+                item_cat.setData(ROL_ACT_RESPONSABLE_REAL, responsable)
 
                 item_part.setTextAlignment(Qt.AlignCenter)
 
@@ -3675,10 +3865,37 @@ class InformeCuatrimestralWidget(QWidget):
                 item_part.setToolTip(tip_act)
                 item_obs.setToolTip(tip_act)
 
-                self.table_act.setItem(row, 0, item_cat)
-                self.table_act.setItem(row, 1, item_nom)
-                self.table_act.setItem(row, 2, item_part)
-                self.table_act.setItem(row, 3, item_obs)
+                self.table_act.setItem(row, col["categoria"], item_cat)
+                self.table_act.setItem(row, col["actividad"], item_nom)
+                self.table_act.setItem(row, col["participantes"], item_part)
+                self.table_act.setItem(row, col["observaciones"], item_obs)
+
+                if usa_2027:
+                    color_normal = QColor("#f8fafc") if self.is_dark_mode else QColor("#0f172a")
+
+                    def celda_texto(texto, falta, centrada=False):
+                        item = QTableWidgetItem(texto)
+                        item.setForeground(color_aviso if falta else color_normal)
+                        item.setToolTip(TOOLTIP_CAMPO_ACTIVIDAD_FALTANTE if falta else tip_act)
+                        if centrada:
+                            item.setTextAlignment(Qt.AlignCenter)
+                        return item
+
+                    self.table_act.setItem(row, col["mes"], celda_texto(texto_o_falta(mes), mes is None))
+                    self.table_act.setItem(row, col["responsable"], celda_texto(texto_o_falta(responsable), responsable is None))
+                    self.table_act.setItem(row, col["horas"], celda_texto(texto_horas_actividad(horas), horas is None, centrada=True))
+                    total_pts, desglose_pts = puntos_meta_actividad({"horas": horas, "responsable": responsable})
+                    item_pts = QTableWidgetItem(str(total_pts))
+                    item_pts.setTextAlignment(Qt.AlignCenter)
+                    item_pts.setForeground(QColor("#38bdf8") if self.is_dark_mode else QColor("#0284c7"))
+                    fuente_pts = item_pts.font()
+                    fuente_pts.setBold(True)
+                    item_pts.setFont(fuente_pts)
+                    item_pts.setToolTip(desglose_pts)
+                    self.table_act.setItem(row, col["puntos"], item_pts)
+                    if es_categoria_anterior(cat, "ACTIVIDAD"):
+                        item_cat.setForeground(color_aviso)
+                        item_cat.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR)
 
                 # Botón Edit
                 btn_edit = QPushButton("Edit")
@@ -3698,7 +3915,7 @@ class InformeCuatrimestralWidget(QWidget):
                         background-color: {"#7c3aed" if self.is_dark_mode else "#7c3aed"};
                     }}
                 """)
-                btn_edit.clicked.connect(lambda _, r=row: self._on_table_act_double_clicked(self.table_act.model().index(r, 1)))
+                btn_edit.clicked.connect(lambda _, r=row: self._on_table_act_double_clicked(self.table_act.model().index(r, self._act_cols["actividad"])))
 
                 # Botón Eliminar
                 btn_del = QPushButton("✕")
@@ -3729,7 +3946,7 @@ class InformeCuatrimestralWidget(QWidget):
                 btn_layout.addWidget(btn_edit)
                 btn_layout.addWidget(btn_del)
 
-                self.table_act.setCellWidget(row, 4, btn_container)
+                self.table_act.setCellWidget(row, col["accion"], btn_container)
         finally:
             self.table_act.blockSignals(False)
             self._updating_table_act = False
@@ -3743,11 +3960,12 @@ class InformeCuatrimestralWidget(QWidget):
 
         self._updating_table_act = True
         try:
-            if col == 2:  # Total Participantes
+            if col == self._col_act("participantes"):  # Total Participantes
                 val = re.sub(r'[^\d]', '', text)
                 if val != text:
                     item.setText(val)
-            elif col in (0, 1, 3):  # Categoría, Actividad, Observaciones
+            elif col in (self._col_act("actividad"), self._col_act("observaciones")) or (
+                    col == self._col_act("categoria") and not self._act_usa_2027):
                 formatted = format_title_case(text)
                 if formatted != text:
                     item.setText(formatted)
@@ -3770,15 +3988,39 @@ class InformeCuatrimestralWidget(QWidget):
             QMessageBox.warning(self, "Atención", "Ingrese el nombre de la actividad.")
             return
 
+        usa_2027 = self._periodo_usa_reglas_2027()
+        mes = horas = responsable = None
+        if usa_2027:
+            # Metas 2027: mes, «Responsable» obligatorio y duración mínima de 1 hora
+            if self.combo_act_mes.currentIndex() < 0:
+                QMessageBox.warning(self, "Datos incompletos", MSG_MES_OBLIGATORIO)
+                return
+            responsable = self.combo_act_responsable.currentText() if self.combo_act_responsable.currentIndex() > 0 else None
+            error = validar_actividad_2027(responsable, self.spin_act_horas.value())
+            if error:
+                QMessageBox.warning(self, "Datos incompletos", error)
+                return
+            mes = self.combo_act_mes.currentText()
+            horas = float(self.spin_act_horas.value())
+
         part = self.spin_act_part.value() if hasattr(self, 'spin_act_part') else 0
         obs = format_title_case(self.txt_act_obs.text())
         acts = self.obtener_actividades_de_tabla()
-        
+
+        if not usa_2027 and getattr(self, 'edit_row_act_idx', None) is not None:
+            # Períodos anteriores no muestran los campos nuevos: se conservan los que ya tuviera el registro.
+            fila = self.edit_row_act_idx
+            if 0 <= fila < len(acts):
+                mes, horas, responsable = campos_nuevos_actividad(acts[fila])
+
         nuevo_dato = {
             "categoria": cat, 
             "actividad": nom, 
             "participantes": part, 
-            "observaciones": obs
+            "observaciones": obs,
+            "mes": mes,
+            "horas": horas,
+            "responsable": responsable
         }
 
         if getattr(self, 'edit_row_act_idx', None) is not None:
@@ -3795,11 +4037,7 @@ class InformeCuatrimestralWidget(QWidget):
 
         self.render_actividades_tabla(acts)
 
-        self.combo_act_categoria.setCurrentIndex(0)
-        self.txt_act_nombre.clear()
-        if hasattr(self, 'spin_act_part'):
-            self.spin_act_part.setValue(0)
-        self.txt_act_obs.clear()
+        self._restablecer_formulario_act()
         self.auto_sync_guardar_local_y_cloud()
 
     def _on_table_act_double_clicked(self, index):
@@ -3807,6 +4045,7 @@ class InformeCuatrimestralWidget(QWidget):
         acts = self.obtener_actividades_de_tabla()
         if 0 <= row < len(acts):
             act = acts[row]
+            usa_2027 = self._periodo_usa_reglas_2027()
 
             # Categoría
             cat = act.get("categoria", "")
@@ -3815,6 +4054,9 @@ class InformeCuatrimestralWidget(QWidget):
                 idx = self.combo_act_categoria.findText(cat, Qt.MatchFixedString)
             if idx >= 0:
                 self.combo_act_categoria.setCurrentIndex(idx)
+            elif usa_2027:
+                # Categoría anterior (no oficial): hay que elegir una nueva
+                self.combo_act_categoria.setCurrentIndex(0)
 
             self.txt_act_nombre.setText(act.get("actividad", ""))
 
@@ -3822,6 +4064,15 @@ class InformeCuatrimestralWidget(QWidget):
                 self.spin_act_part.setValue(int(act.get("participantes", 0)))
 
             self.txt_act_obs.setText(act.get("observaciones", ""))
+
+            # Campos nuevos (solo períodos 2027): lo que falte queda sin elegir para obligar a completarlo
+            if usa_2027:
+                idx_mes = self.combo_act_mes.findText(str(act.get("mes") or ""), Qt.MatchFixedString)
+                self.combo_act_mes.setCurrentIndex(idx_mes)  # -1 si el registro no trae mes
+                idx_resp = self.combo_act_responsable.findText(str(act.get("responsable") or ""), Qt.MatchFixedString)
+                self.combo_act_responsable.setCurrentIndex(idx_resp if idx_resp > 0 else 0)
+                horas = act.get("horas")
+                self.spin_act_horas.setValue(float(horas) if horas is not None else 0)
 
             # Cambiar a modo edición
             self.edit_row_act_idx = row
@@ -3833,17 +4084,25 @@ class InformeCuatrimestralWidget(QWidget):
             self.form_box_act.setTitle(f"✏️ Editando Actividad Especial — fila {row + 1}")
             self.btn_cancelar_edit_act.setVisible(True)
             # Foco específico al campo donde se hizo doble clic
-            col = index.column() if hasattr(index, 'column') else 1
-            if col == 0:
+            col = index.column() if hasattr(index, 'column') else self._col_act("actividad")
+            clave = next((k for k, i in self._act_cols.items() if i == col), "actividad")
+            if clave == "mes":
+                self.combo_act_mes.setFocus()
+            elif clave == "categoria":
                 self.combo_act_categoria.setFocus()
-            elif col == 1:
+            elif clave == "actividad":
                 self.txt_act_nombre.setFocus()
                 self.txt_act_nombre.selectAll()
-            elif col == 2:
+            elif clave == "responsable":
+                self.combo_act_responsable.setFocus()
+            elif clave == "participantes":
                 if hasattr(self, 'spin_act_part'):
                     self.spin_act_part.setFocus()
                     self.spin_act_part.selectAll()
-            elif col == 3:
+            elif clave == "horas":
+                self.spin_act_horas.setFocus()
+                self.spin_act_horas.selectAll()
+            elif clave == "observaciones":
                 self.txt_act_obs.setFocus()
                 self.txt_act_obs.selectAll()
             else:
@@ -3859,11 +4118,7 @@ class InformeCuatrimestralWidget(QWidget):
         )
         self.form_box_act.setTitle("➕ Agregar Nueva Actividad Especial")
         self.btn_cancelar_edit_act.setVisible(False)
-        self.combo_act_categoria.setCurrentIndex(0)
-        self.txt_act_nombre.clear()
-        if hasattr(self, 'spin_act_part'):
-            self.spin_act_part.setValue(0)
-        self.txt_act_obs.clear()
+        self._restablecer_formulario_act()
 
     def eliminar_actividad(self, row_idx: int):
         if self._verificar_descarga_en_curso():
@@ -3877,12 +4132,23 @@ class InformeCuatrimestralWidget(QWidget):
                 self.auto_sync_guardar_local_y_cloud()
 
     def obtener_actividades_de_tabla(self) -> List[Dict[str, Any]]:
+        """Lee la tabla por clave de columna (los índices cambian entre períodos) y devuelve los datos reales."""
+        usa_2027 = self._act_usa_2027
+        col = self._act_cols
         acts = []
         for r in range(self.table_act.rowCount()):
-            cat = self.table_act.item(r, 0).text() if self.table_act.item(r, 0) else ""
-            nom = self.table_act.item(r, 1).text() if self.table_act.item(r, 1) else ""
-            part_str = self.table_act.item(r, 2).text() if self.table_act.item(r, 2) else ""
-            obs = self.table_act.item(r, 3).text() if self.table_act.item(r, 3) else ""
+            def texto(clave):
+                it = self.table_act.item(r, col[clave])
+                return it.text() if it else ""
+            it_cat = self.table_act.item(r, col["categoria"])
+            cat_real = it_cat.data(ROL_CATEGORIA_REAL) if (usa_2027 and it_cat is not None) else None
+            cat = cat_real if cat_real is not None else texto("categoria")
+            nom = texto("actividad")
+            part_str = texto("participantes")
+            obs = texto("observaciones")
+            mes = it_cat.data(ROL_ACT_MES_REAL) if it_cat is not None else None
+            horas = it_cat.data(ROL_ACT_HORAS_REAL) if it_cat is not None else None
+            responsable = it_cat.data(ROL_ACT_RESPONSABLE_REAL) if it_cat is not None else None
 
             try:
                 part = int(re.sub(r'[^\d]', '', part_str) or 0)
@@ -3890,10 +4156,13 @@ class InformeCuatrimestralWidget(QWidget):
                 part = 0
 
             acts.append({
-                "categoria": format_title_case(cat),
+                "categoria": _formatear_categoria(cat) if usa_2027 else format_title_case(cat),
                 "actividad": format_title_case(nom),
                 "participantes": part,
-                "observaciones": format_title_case(obs)
+                "observaciones": format_title_case(obs),
+                "mes": mes or None,
+                "horas": float(horas) if horas is not None else None,
+                "responsable": responsable or None
             })
         return acts
 
