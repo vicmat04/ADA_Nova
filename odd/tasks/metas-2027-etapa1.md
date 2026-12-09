@@ -1,0 +1,34 @@
+# Metas 2027 · Etapa 1 — Captura en el Informe Cuatrimestral (v4.1.0.0)
+
+Branch `feat/4.1.0.0-metas-2027`, baseline tag `v4.0.5.1`. Source of truth for rules: `propuesta-metas-2027/PROPUESTA.md` (sections 2–4, 8–10) and mockup `propuesta-metas-2027/index.html` (Informe Cuatrimestral view).
+Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of scope here.
+
+## Specs
+
+- S1 Capacitaciones: add «Imparte» with options "Dinamizador" / "Institución aliada"; required. "La duración se escribe como número, en horas, y no se acepta menos de 1 hora." Participantes: "sin mínimo exigido; el campo trae 5 por defecto".
+- S2 Actividades: add «Mes», «Duración (horas)» and «Responsable» ("Dinamizador" / "Institución aliada"); «Responsable» required; same duration rule as S1.
+- S3 New tab «Cursos Virtuales»: mes, categoría, curso, plataforma, horas, participante ("Usuario de la Infoplaza" / "Dinamizador"). No certificate in this stage (L3: "Sin certificado por ahora").
+- S4 Official categories (10 capacitación, 12 actividad, PROPUESTA §3) apply from September 2026: "Los informes entregados hasta agosto 2026 quedan igual, con sus categorías antiguas." "Lo que se registre desde septiembre 2026 usa las categorías nuevas." Existing records from Sep 2026 with old categories are not migrated (L3: "No migrar; que el Dinamizador las corrija"): they are flagged as old category and the Dinamizador fixes them by editing.
+- S5 Points per record (PROPUESTA §2): presencial = categoría (Tecnología e IA / Tecnología = 3, otra = 2) + duración (1 h = 1; 2 h = 2; ≥3 h = 3) + imparte (Dinamizador = 4; Institución aliada = 2). Virtual = categoría (2/1) + duración (1–10 h = 1; >10–50 h = 2; >50 h = 3) + participante (Dinamizador = 2; Usuario = 1). Actividad = 2 + duración (1/2/3) + responsable (Dinamizador = 3; Institución aliada = 2).
+- S6 Records table: column «Puntos meta» shows only the total; tooltip shows "categoría X + duración Y + imparte Z = N pts". Participantes, horas and Puntos meta centered.
+- S7 Month summary strip above the form: one card per evaluated month up to the current one, 4 visible, horizontally scrollable, opens scrolled to the current month.
+- S8 "Septiembre a noviembre 2026: el Dinamizador responsable podrá editar los registros ya cargados para completar los campos nuevos."
+- S9 Compatibility: reports up to August 2026 still display and export the same, including «Exportar Consolidado» of Avance Nacional and the PDF.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+|---|---|---|---|
+| T1 Rules module `metas2027_reglas.py` (pure points/categories) + tests | S4, S5 | inline, test-first | — |
+| T2 Data: Supabase migration SQL + SQLite migration + manager payloads | S1–S4, S9 | inline; Risk item 1/3 → own commit + verify | — |
+| T3 Capacitaciones tab: Imparte, min 1 h, default 5, categories by period, points column | S1, S4–S6, S8 | inline | — |
+| T4 Actividades tab: Mes, Duración, Responsable, points column | S2, S4–S6, S8 | inline | — |
+| T5 Cursos Virtuales tab | S3, S5, S6 | inline | — |
+| T6 Month summary strip | S7 | inline | — |
+| T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | — |
+
+## Log
+
+- L1 (2026-12-09) User: "si, arranca." — after agreeing to implement the proposal in the app on a branch, next phase 4.1.0.0, plan by parts to review each one.
+- L2 Exploration: informe tabs `informe_cuatrimestral_module.py:1397-1422`; Capacitaciones form `1640-1747`, Actividades `1800-1875` (no month field); edit via double-click already exists; categories from SQLite `get_catalogo_categorias_local`, synced from Supabase `catalogo_categorias`; push payloads `cuatrimestral_supabase_manager.py:348-401`; SQLite migration via PRAGMA/ALTER `database_manager.py:355-376`; `export_consolidado_nacional.py` reads `select=*`.
+- L3 (2026-12-09) Decisions: certificado "Sin certificado por ahora"; Supabase changes "Lo aplica el agente" (needs DDL-capable credentials + prior backup); old categories "No migrar; que el Dinamizador las corrija"; points per record "Sí, desde la Etapa 1".
