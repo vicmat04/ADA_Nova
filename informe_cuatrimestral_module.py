@@ -1102,7 +1102,7 @@ class CatalogoCategoriasDialog(QDialog):
             cid = c.get('id')
             orden = c.get('orden', 0)
             nombre = c.get('nombre', '')
-            desc = c.get('descripcion', '')
+            desc = c.get('descripcion') or ''
             activo = bool(c.get('activo', True))
 
             item_ord = QTableWidgetItem(str(orden))
@@ -1221,14 +1221,14 @@ class CatalogoCategoriasDialog(QDialog):
             self.editing_id_cap = cat.get('id')
             self.spin_cap_orden.setValue(int(cat.get('orden', 1)))
             self.txt_cap_nom.setText(cat.get('nombre', ''))
-            self.txt_cap_desc.setText(cat.get('descripcion', ''))
+            self.txt_cap_desc.setText(cat.get('descripcion') or '')
             self.chk_cap_act.setChecked(bool(cat.get('activo', True)))
             self.btn_cap_save.setText("💾 Guardar Cambios")
         else:
             self.editing_id_act = cat.get('id')
             self.spin_act_orden.setValue(int(cat.get('orden', 1)))
             self.txt_act_nom.setText(cat.get('nombre', ''))
-            self.txt_act_desc.setText(cat.get('descripcion', ''))
+            self.txt_act_desc.setText(cat.get('descripcion') or '')
             self.chk_act_act.setChecked(bool(cat.get('activo', True)))
             self.btn_act_save.setText("💾 Guardar Cambios")
 
@@ -1544,7 +1544,7 @@ class InformeCuatrimestralWidget(QWidget):
             for c in acts_cats:
                 if c.get('activo', True):
                     nombre = c.get('nombre', '')
-                    desc   = c.get('descripcion', '').strip()
+                    desc   = (c.get('descripcion') or '').strip()
                     self.combo_act_categoria.addItem(nombre)
                     idx = self.combo_act_categoria.count() - 1
                     self.combo_act_categoria.setItemData(

@@ -346,3 +346,20 @@ class PestanaCapacitacionesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class CatalogoSinDescripcionTest(PestanaCapacitacionesTest):
+    """Las categorías oficiales sembradas por la migración no traen descripción (NULL)."""
+
+    def setUp(self):
+        modulo = sys.modules[__name__]
+        original = modulo.CATALOGO
+        modulo.CATALOGO = [dict(c, descripcion=None) for c in original]
+        self.addCleanup(setattr, modulo, "CATALOGO", original)
+        super().setUp()
+
+    def test_arranca_con_descripciones_nulas(self):
+        self.ir_a_periodo(2026, 3)
+        self.assertGreater(len(self.categorias_combo()), 0)
+        self.assertGreater(self.w.combo_act_categoria.count(), 1)
