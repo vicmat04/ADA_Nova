@@ -23,7 +23,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 | T2 Data: Supabase migration SQL + SQLite migration + manager payloads | S1–S4, S9 | worker + verify (Risk item 3) | ec42dd2, 6215bb5, c206fdb |
 | T3 Capacitaciones tab: Imparte, min 1 h, default 5, categories by period, points column | S1, S4–S6, S8 | worker (assess medium, no review due) | 3bf225d |
 | T4 Actividades tab: Mes, Duración, Responsable, points column | S2, S4–S6, S8 | worker (assess medium, no review due) | 696a834 |
-| T5 Cursos Virtuales tab | S3, S5, S6 | inline | — |
+| T5 Cursos Virtuales tab | S3, S5, S6 | inline, test-first | da52b78 |
 | T6 Month summary strip | S7 | inline | — |
 | T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | — |
 
@@ -37,3 +37,4 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 - L6 (2026-12-09) User ran migration: "ERROR: 42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification". Real cloud `catalogo_categorias` lacks UNIQUE(tipo, nombre) (differs from supabase_schema.sql); script rolled back. Replaced ON CONFLICT with temp table + INSERT WHERE NOT EXISTS + UPDATE.
 - L7 (2026-12-09) Migration applied by user. Read-only check via REST: new columns and informe_cursos_virtuales respond; catalog 42 rows, 22 official with vigente_desde 2026-09, no duplicates, 20 old (16 cap, 4 act). Sep-Dec 2026 cloud data: capacitaciones 455 rows (440 old category, 59 Infoplazas); actividades 250 rows (171 old category, 47 Infoplazas).
 - L8 (2026-12-09) User boot crash: "AttributeError: 'NoneType' object has no attribute 'strip'" at cargar_catalogos_categorias (official categories have NULL descripcion). Fixed with RED test (CatalogoSinDescripcionTest).
+- L9 (2026-12-10) User: "si, arranquemos con t5 por favor". T5 done in da52b78: tab after II. Actividades, hidden before Sep 2026; save/sync/pull pass `cursos_virtuales` (None for earlier periods = untouched). 17 new tests, suite 163 OK. Native assess unassessable (untracked proposal folders); self-verification per plan. Slice note: branch is ~3.4k authored lines over 15 commits — choose delivery shape (chained PRs per task) when publishing.
