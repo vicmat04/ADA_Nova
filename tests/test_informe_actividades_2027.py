@@ -5,6 +5,7 @@ credenciales de Supabase no se leen y `db` / `supabase_manager` del módulo se
 reemplazan por mocks. La parte con widgets corre con QT_QPA_PLATFORM=offscreen.
 """
 import builtins
+from datetime import date
 import os
 import sys
 import tempfile
@@ -168,6 +169,8 @@ class PestanaActividadesTest(unittest.TestCase):
             patch.object(informe, "db", self.db),
             patch.object(informe, "supabase_manager", self.supabase),
             patch.object(informe, "auto_determinar_cuatrimestre", lambda: (2026, 1)),
+            # Fecha fija: la tira de meses no depende del reloj real
+            patch.object(informe, "hoy_actual", lambda: date(2026, 12, 10)),
             patch.object(informe.QMessageBox, "warning", MagicMock()),
             patch.object(informe.QMessageBox, "information", MagicMock()),
         ]
