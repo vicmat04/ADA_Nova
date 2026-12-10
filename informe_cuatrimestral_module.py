@@ -191,6 +191,52 @@ def validar_actividad_2027(responsable: Optional[str], horas: Any) -> Optional[s
     return None
 
 
+# ---------------------------------------------------------------------------
+# Cursos Virtuales · Metas 2027 (desde septiembre 2026): ayudantes puros
+# ---------------------------------------------------------------------------
+MSG_CV_MES = "Por favor seleccione el mes del curso."
+MSG_CV_CATEGORIA = "Por favor seleccione la categoría del curso."
+MSG_CV_CURSO = "Ingrese el nombre del curso."
+MSG_CV_PLATAFORMA = "Por favor seleccione la plataforma del curso."
+MSG_CV_PARTICIPANTE = "Por favor seleccione quién completó el curso (Usuario de la Infoplaza o Dinamizador)."
+TITULO_TAB_CURSOS_VIRTUALES = "Cursos Virtuales"
+
+# Registro completo de cada fila (incluye observaciones, que no tienen columna); va en la celda de mes.
+ROL_CV_REGISTRO = Qt.UserRole + 5
+
+
+def columnas_cursos_virtuales() -> List[tuple]:
+    """Columnas (clave, encabezado) de la tabla de cursos virtuales."""
+    return [("mes", "Mes"), ("categoria", "Categoría"), ("curso", "Curso"),
+            ("plataforma", "Plataforma"), ("participante", "Participante"),
+            ("horas", "Horas"), ("puntos", "Puntos meta"), ("accion", "Acción")]
+
+
+def puntos_meta_curso_virtual(cv: Dict[str, Any]) -> tuple:
+    """(total, tooltip) de puntos meta de un curso virtual; lo que falte suma 0."""
+    p = metas2027_reglas.puntos_curso_virtual(
+        str(cv.get('categoria') or '').strip(), cv.get('horas'), cv.get('participante'))
+    return p.total, metas2027_reglas.desglose(p, "participante")
+
+
+def validar_curso_virtual(mes: Optional[str], categoria: Optional[str], curso: Optional[str],
+                          plataforma: Optional[str], horas: Any, participante: Optional[str]) -> Optional[str]:
+    """Mensaje del primer dato faltante o inválido de un curso virtual, o None si es válido."""
+    if not mes:
+        return MSG_CV_MES
+    if not categoria or not metas2027_reglas.es_categoria_vigente("CAPACITACION", categoria):
+        return MSG_CV_CATEGORIA
+    if not (curso or "").strip():
+        return MSG_CV_CURSO
+    if plataforma not in metas2027_reglas.PLATAFORMAS_VIRTUALES:
+        return MSG_CV_PLATAFORMA
+    if not metas2027_reglas.horas_validas(horas):
+        return MSG_HORAS_MINIMAS
+    if participante not in metas2027_reglas.PARTICIPANTE_VIRTUAL_OPCIONES:
+        return MSG_CV_PARTICIPANTE
+    return None
+
+
 def auto_determinar_cuatrimestre() -> tuple:
     """
     Retorna (año, cuatrimestre_sugerido) según la fecha actual del sistema:
@@ -245,7 +291,8 @@ class InformeCuatrimestralPreloaderThread(QThread):
 
 class InformeCuatrimestralSyncThread(QThread):
     """Hilo secundario para realizar la sincronización cloud con Supabase en segundo plano sin congelar la UI."""
-    def __init__(self, infoplaza_id: str, anio: int, cuatrimestre: int, header_data: dict, caps: list, srvs: list, acts: list, parent=None):
+    def __init__(self, infoplaza_id: str, anio: int, cuatrimestre: int, header_data: dict, caps: list, srvs: list, acts: list,
+                 parent=None, cvs: Optional[list] = None):
         super().__init__(parent)
         self.infoplaza_id = infoplaza_id
         self.anio = anio
@@ -254,6 +301,8 @@ class InformeCuatrimestralSyncThread(QThread):
         self.caps = caps
         self.srvs = srvs
         self.acts = acts
+        # None (períodos antes de septiembre 2026) deja intactos los cursos virtuales en la nube
+        self.cvs = cvs
 
     def run(self):
         try:
@@ -268,7 +317,8 @@ class InformeCuatrimestralSyncThread(QThread):
                 header_data=self.header_data,
                 capacitaciones=self.caps,
                 servicios=self.srvs,
-                otras_actividades=self.acts
+                otras_actividades=self.acts,
+                cursos_virtuales=self.cvs
             )
         except Exception as e:
             print(f"[BG_SYNC_WARN] Error sincronizando en segundo plano con Supabase: {e}")
@@ -1553,20 +1603,26 @@ class InformeCuatrimestralWidget(QWidget):
         self.tabs.addTab(self.tab_actividades, "II. Actividades")
         self.tabs.setTabToolTip(1, "II. Otras Actividades")
 
+        # Pestaña nueva (Metas 2027): Cursos Virtuales, visible solo desde septiembre 2026
+        self.tab_cursos_virtuales = self._crear_tab_cursos_virtuales()
+        idx_cv = self.tabs.addTab(self.tab_cursos_virtuales, TITULO_TAB_CURSOS_VIRTUALES)
+        self.tabs.setTabToolTip(idx_cv, "Cursos completados en plataformas virtuales")
+        self.tabs.setTabVisible(idx_cv, self._periodo_usa_reglas_2027())
+
         # Pestaña 3: Servicios Brindados
         self.tab_servicios = self._crear_tab_servicios()
-        self.tabs.addTab(self.tab_servicios, "III. Servicios")
-        self.tabs.setTabToolTip(2, "III. Servicios Brindados")
+        idx = self.tabs.addTab(self.tab_servicios, "III. Servicios")
+        self.tabs.setTabToolTip(idx, "III. Servicios Brindados")
 
         # Pestaña 4: Estadística y Cumplimiento
         self.tab_rendimiento = self._crear_tab_rendimiento()
-        self.tabs.addTab(self.tab_rendimiento, "IV. Estadísticas")
-        self.tabs.setTabToolTip(3, "IV. Estadística y Cumplimiento")
+        idx = self.tabs.addTab(self.tab_rendimiento, "IV. Estadísticas")
+        self.tabs.setTabToolTip(idx, "IV. Estadística y Cumplimiento")
 
         # Pestaña 5: Firma y Observaciones
         self.tab_firmas = self._crear_tab_firmas()
-        self.tabs.addTab(self.tab_firmas, "V. Firmas y Obs.")
-        self.tabs.setTabToolTip(4, "V. Firma y Observaciones")
+        idx = self.tabs.addTab(self.tab_firmas, "V. Firmas y Obs.")
+        self.tabs.setTabToolTip(idx, "V. Firma y Observaciones")
 
         # Pestaña 6: Catálogo Maestro de Infoplazas (Se oculta por defecto, se muestra en Modo Guerrero)
         self.tab_infoplazas = InfoplazasTabWidget(self)
@@ -2186,6 +2242,310 @@ class InformeCuatrimestralWidget(QWidget):
         self._aplicar_formulario_act(usa_2027)
 
 
+    # --- Cursos Virtuales (Metas 2027) ---
+
+    COLOR_CV = "#0ea5e9"
+    COLOR_CV_HOVER = "#0284c7"
+
+    def _crear_tab_cursos_virtuales(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setSpacing(10)
+
+        self.lbl_cv_info = QLabel("<b>Cursos Virtuales:</b> <i>cada curso completado en una plataforma virtual "
+                                  "por un usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).</i>")
+        self.lbl_cv_info.setWordWrap(True)
+        layout.addWidget(self.lbl_cv_info)
+
+        self.form_box_cv = QGroupBox("➕ Agregar Curso Virtual")
+        form_layout = QHBoxLayout(self.form_box_cv)
+
+        self.combo_cv_mes = QComboBox()
+        self.combo_cv_mes.setFixedWidth(95)
+
+        self.combo_cv_categoria = QComboBox()
+        self.combo_cv_categoria.addItem("-- Seleccionar Categoría --")
+        for nombre in metas2027_reglas.CATEGORIAS_CAPACITACION:
+            self.combo_cv_categoria.addItem(nombre)
+        self.combo_cv_categoria.setMinimumWidth(160)
+
+        self.txt_cv_curso = QLineEdit()
+        self.txt_cv_curso.setPlaceholderText("Nombre del curso completado")
+        self.txt_cv_curso.editingFinished.connect(lambda: self.txt_cv_curso.setText(format_title_case(self.txt_cv_curso.text())))
+
+        self.combo_cv_plataforma = QComboBox()
+        self.combo_cv_plataforma.addItem("Seleccione…")
+        for nombre in metas2027_reglas.PLATAFORMAS_VIRTUALES:
+            self.combo_cv_plataforma.addItem(nombre)
+
+        self.spin_cv_horas = QDoubleSpinBox()
+        self.spin_cv_horas.setDecimals(1)
+        self.spin_cv_horas.setRange(0, 1000)
+        self.spin_cv_horas.setSingleStep(0.5)
+        self.spin_cv_horas.setFixedWidth(80)
+        self.spin_cv_horas.setToolTip("Horas del curso (mínimo 1; admite medias horas, por ejemplo 1.5)")
+
+        self.combo_cv_participante = QComboBox()
+        self.combo_cv_participante.addItem("Seleccione…")
+        for opcion in metas2027_reglas.PARTICIPANTE_VIRTUAL_OPCIONES:
+            self.combo_cv_participante.addItem(opcion)
+
+        self.btn_add_cv = QPushButton("+ Agregar")
+        self.btn_add_cv.setCursor(Qt.PointingHandCursor)
+        self.btn_add_cv.clicked.connect(self.agregar_curso_virtual)
+
+        self.btn_cancelar_edit_cv = QPushButton("✕ Cancelar")
+        self.btn_cancelar_edit_cv.setStyleSheet("background-color: #64748b; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_cancelar_edit_cv.setCursor(Qt.PointingHandCursor)
+        self.btn_cancelar_edit_cv.clicked.connect(self._cancelar_edicion_cv)
+        self.btn_cancelar_edit_cv.setVisible(False)
+
+        self.lbl_cv_mes = QLabel("Mes:")
+        self.lbl_cv_cat = QLabel("Categoría:")
+        self.lbl_cv_curso = QLabel("Curso:")
+        self.lbl_cv_plat = QLabel("Plataforma:")
+        self.lbl_cv_horas = QLabel("Horas:")
+        self.lbl_cv_part = QLabel("Participante:")
+
+        for etiqueta, campo, estira in [
+                (self.lbl_cv_mes, self.combo_cv_mes, 0), (self.lbl_cv_cat, self.combo_cv_categoria, 0),
+                (self.lbl_cv_curso, self.txt_cv_curso, 3), (self.lbl_cv_plat, self.combo_cv_plataforma, 0),
+                (self.lbl_cv_horas, self.spin_cv_horas, 0), (self.lbl_cv_part, self.combo_cv_participante, 0)]:
+            form_layout.addWidget(etiqueta)
+            form_layout.addWidget(campo, estira)
+        form_layout.addWidget(self.btn_add_cv)
+        form_layout.addWidget(self.btn_cancelar_edit_cv)
+        layout.addWidget(self.form_box_cv)
+
+        self.table_cv = QTableWidget()
+        columnas = columnas_cursos_virtuales()
+        self._cv_cols = {clave: i for i, (clave, _) in enumerate(columnas)}
+        self.table_cv.setColumnCount(len(columnas))
+        self.table_cv.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
+        header = self.table_cv.horizontalHeader()
+        modos = {
+            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "curso": (QHeaderView.Stretch, None), "plataforma": (QHeaderView.ResizeToContents, None),
+            "participante": (QHeaderView.ResizeToContents, None), "horas": (QHeaderView.Fixed, 80),
+            "puntos": (QHeaderView.Fixed, 105), "accion": (QHeaderView.Fixed, 125),
+        }
+        for clave, idx in self._cv_cols.items():
+            modo, ancho = modos[clave]
+            header.setSectionResizeMode(idx, modo)
+            if ancho:
+                self.table_cv.setColumnWidth(idx, ancho)
+        self.table_cv.verticalHeader().setVisible(False)
+        self.table_cv.verticalHeader().setDefaultSectionSize(40)
+        self.table_cv.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table_cv.doubleClicked.connect(self._on_table_cv_double_clicked)
+        layout.addWidget(self.table_cv)
+
+        self.edit_row_cv_idx = None
+        self._estilo_boton_agregar_cv(editando=False)
+        self._llenar_combo_meses_cv()
+        self._restablecer_formulario_cv()
+        return widget
+
+    def _estilo_boton_agregar_cv(self, editando: bool):
+        color = "#f59e0b" if editando else self.COLOR_CV
+        self.btn_add_cv.setText("✔ Actualizar" if editando else "+ Agregar")
+        self.btn_add_cv.setStyleSheet(f"background-color: {color}; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+
+    def _llenar_combo_meses_cv(self):
+        """Meses del cuatrimestre seleccionado en el combo de cursos virtuales."""
+        self.combo_cv_mes.clear()
+        for m in MESES_CUATRIMESTRE.get(self.current_cuatrimestre, []):
+            self.combo_cv_mes.addItem(m)
+
+    def _restablecer_formulario_cv(self):
+        """Deja el formulario de cursos virtuales en blanco (el mes se conserva)."""
+        self.combo_cv_categoria.setCurrentIndex(0)
+        self.txt_cv_curso.clear()
+        self.combo_cv_plataforma.setCurrentIndex(0)
+        self.spin_cv_horas.setValue(metas2027_reglas.HORAS_MINIMAS)
+        self.combo_cv_participante.setCurrentIndex(0)
+        if self.combo_cv_mes.currentIndex() < 0 and self.combo_cv_mes.count():
+            self.combo_cv_mes.setCurrentIndex(0)
+
+    def _on_periodo_cursos_virtuales(self):
+        """Al cambiar el período: cancela la edición, vacía la tabla y muestra la pestaña solo desde septiembre 2026."""
+        if getattr(self, 'edit_row_cv_idx', None) is not None:
+            self._cancelar_edicion_cv()
+        self.table_cv.setRowCount(0)
+        self._llenar_combo_meses_cv()
+        self._restablecer_formulario_cv()
+        self.tabs.setTabVisible(self.tabs.indexOf(self.tab_cursos_virtuales), self._periodo_usa_reglas_2027())
+
+    def _recopilar_cursos_virtuales(self) -> Optional[List[Dict[str, Any]]]:
+        """Cursos a guardar; None antes de septiembre 2026 para no tocar lo que haya guardado."""
+        if not self._periodo_usa_reglas_2027():
+            return None
+        return self.obtener_cursos_virtuales_de_tabla()
+
+    def render_cursos_virtuales_tabla(self, cursos: List[Dict[str, Any]]):
+        col = self._cv_cols
+        color_normal = QColor("#f8fafc") if self.is_dark_mode else QColor("#0f172a")
+        color_aviso = QColor("#fbbf24") if self.is_dark_mode else QColor("#b45309")
+        self.table_cv.setRowCount(0)
+        for cv in cursos:
+            try:
+                horas = float(cv.get('horas'))
+            except (TypeError, ValueError):
+                horas = None
+            registro = {
+                "mes": format_title_case(cv.get('mes')) or None,
+                "categoria": _formatear_categoria(cv.get('categoria', '')),
+                "curso": format_title_case(cv.get('curso', '')),
+                "plataforma": str(cv.get('plataforma') or '').strip() or None,
+                "horas": horas,
+                "participante": str(cv.get('participante') or '').strip() or None,
+                "observaciones": format_title_case(cv.get('observaciones') or ''),
+            }
+            row = self.table_cv.rowCount()
+            self.table_cv.insertRow(row)
+            total_pts, desglose_pts = puntos_meta_curso_virtual(registro)
+            textos = {
+                "mes": texto_o_falta(registro["mes"]),
+                "categoria": etiqueta_categoria_tabla(registro["categoria"], True),
+                "curso": registro["curso"],
+                "plataforma": texto_o_falta(registro["plataforma"]),
+                "participante": texto_o_falta(registro["participante"]),
+                "horas": texto_horas_actividad(horas),
+                "puntos": str(total_pts),
+            }
+            for clave, texto in textos.items():
+                item = QTableWidgetItem(texto)
+                falta = texto == TEXTO_IMPARTE_FALTANTE or (clave == "categoria" and es_categoria_anterior(registro["categoria"]))
+                item.setForeground(color_aviso if falta else color_normal)
+                if registro["observaciones"]:
+                    item.setToolTip(f"Obs: {registro['observaciones']}")
+                if falta:
+                    item.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR if clave == "categoria" else TOOLTIP_CAMPO_ACTIVIDAD_FALTANTE)
+                if clave in ("horas", "puntos"):
+                    item.setTextAlignment(Qt.AlignCenter)
+                if clave == "puntos":
+                    item.setForeground(QColor("#38bdf8") if self.is_dark_mode else QColor("#0284c7"))
+                    fuente = item.font()
+                    fuente.setBold(True)
+                    item.setFont(fuente)
+                    item.setToolTip(desglose_pts)
+                if clave == "mes":
+                    item.setData(ROL_CV_REGISTRO, registro)
+                self.table_cv.setItem(row, col[clave], item)
+
+            btn_edit = QPushButton("Edit")
+            btn_edit.setToolTip("Editar este curso virtual")
+            btn_edit.setCursor(Qt.PointingHandCursor)
+            btn_edit.setStyleSheet(f"""
+                QPushButton {{ background-color: {self.COLOR_CV}; color: white; font-weight: bold; font-size: 11px;
+                              border: none; border-radius: 4px; padding: 3px 8px; }}
+                QPushButton:hover {{ background-color: {self.COLOR_CV_HOVER}; }}
+            """)
+            btn_edit.clicked.connect(lambda _, r=row: self._on_table_cv_double_clicked(self.table_cv.model().index(r, col["curso"])))
+
+            btn_del = QPushButton("✕")
+            btn_del.setToolTip("Eliminar este curso virtual")
+            btn_del.setCursor(Qt.PointingHandCursor)
+            btn_del.setStyleSheet(f"""
+                QPushButton {{ background-color: transparent; color: {"#64748b" if self.is_dark_mode else "#94a3b8"};
+                              font-weight: bold; font-size: 14px; border: none; border-radius: 4px; padding: 2px 8px; }}
+                QPushButton:hover {{ background-color: {"#3b1118" if self.is_dark_mode else "#fee2e2"};
+                                    color: {"#f87171" if self.is_dark_mode else "#dc2626"}; }}
+            """)
+            btn_del.clicked.connect(lambda _, r=row: self.eliminar_curso_virtual(r))
+
+            btn_container = QWidget()
+            btn_layout = QHBoxLayout(btn_container)
+            btn_layout.setContentsMargins(0, 0, 0, 0)
+            btn_layout.setAlignment(Qt.AlignCenter)
+            btn_layout.setSpacing(4)
+            btn_layout.addWidget(btn_edit)
+            btn_layout.addWidget(btn_del)
+            self.table_cv.setCellWidget(row, col["accion"], btn_container)
+
+    def obtener_cursos_virtuales_de_tabla(self) -> List[Dict[str, Any]]:
+        """Registros reales de la tabla (guardados en la celda de mes al renderizar)."""
+        cursos = []
+        for r in range(self.table_cv.rowCount()):
+            item = self.table_cv.item(r, self._cv_cols["mes"])
+            registro = item.data(ROL_CV_REGISTRO) if item is not None else None
+            if registro:
+                cursos.append(dict(registro))
+        return cursos
+
+    def agregar_curso_virtual(self):
+        if self._verificar_descarga_en_curso():
+            return
+        mes = self.combo_cv_mes.currentText() if self.combo_cv_mes.currentIndex() >= 0 else None
+        categoria = self.combo_cv_categoria.currentText() if self.combo_cv_categoria.currentIndex() > 0 else None
+        curso = format_title_case(self.txt_cv_curso.text())
+        plataforma = self.combo_cv_plataforma.currentText() if self.combo_cv_plataforma.currentIndex() > 0 else None
+        horas = float(self.spin_cv_horas.value())
+        participante = self.combo_cv_participante.currentText() if self.combo_cv_participante.currentIndex() > 0 else None
+
+        error = validar_curso_virtual(mes, categoria, curso, plataforma, horas, participante)
+        if error:
+            QMessageBox.warning(self, "Datos incompletos", error)
+            return
+
+        cursos = self.obtener_cursos_virtuales_de_tabla()
+        fila = self.edit_row_cv_idx
+        observaciones = cursos[fila].get("observaciones", "") if fila is not None and 0 <= fila < len(cursos) else ""
+        nuevo = {"mes": mes, "categoria": categoria, "curso": curso, "plataforma": plataforma,
+                 "horas": horas, "participante": participante, "observaciones": observaciones}
+        if fila is not None and 0 <= fila < len(cursos):
+            cursos[fila] = nuevo
+        else:
+            cursos.append(nuevo)
+        if fila is not None:
+            self._cancelar_edicion_cv()
+
+        self.render_cursos_virtuales_tabla(cursos)
+        self._restablecer_formulario_cv()
+        self.auto_sync_guardar_local_y_cloud()
+
+    def _on_table_cv_double_clicked(self, index):
+        row = index.row()
+        cursos = self.obtener_cursos_virtuales_de_tabla()
+        if not 0 <= row < len(cursos):
+            return
+        cv = cursos[row]
+        self.combo_cv_mes.setCurrentIndex(self.combo_cv_mes.findText(str(cv.get("mes") or ""), Qt.MatchFixedString))
+        idx_cat = self.combo_cv_categoria.findText(str(cv.get("categoria") or ""), Qt.MatchFixedString)
+        self.combo_cv_categoria.setCurrentIndex(max(idx_cat, 0))
+        self.txt_cv_curso.setText(cv.get("curso", ""))
+        idx_plat = self.combo_cv_plataforma.findText(str(cv.get("plataforma") or ""), Qt.MatchFixedString)
+        self.combo_cv_plataforma.setCurrentIndex(max(idx_plat, 0))
+        self.spin_cv_horas.setValue(float(cv["horas"]) if cv.get("horas") is not None else 0)
+        idx_part = self.combo_cv_participante.findText(str(cv.get("participante") or ""), Qt.MatchFixedString)
+        self.combo_cv_participante.setCurrentIndex(max(idx_part, 0))
+
+        self.edit_row_cv_idx = row
+        self._estilo_boton_agregar_cv(editando=True)
+        self.form_box_cv.setTitle(f"✏️ Editando Curso Virtual — fila {row + 1}")
+        self.btn_cancelar_edit_cv.setVisible(True)
+        self.txt_cv_curso.setFocus()
+
+    def _cancelar_edicion_cv(self):
+        self.edit_row_cv_idx = None
+        self._estilo_boton_agregar_cv(editando=False)
+        self.form_box_cv.setTitle("➕ Agregar Curso Virtual")
+        self.btn_cancelar_edit_cv.setVisible(False)
+        self._restablecer_formulario_cv()
+
+    def eliminar_curso_virtual(self, row_idx: int):
+        if self._verificar_descarga_en_curso():
+            return
+        cursos = self.obtener_cursos_virtuales_de_tabla()
+        if 0 <= row_idx < len(cursos):
+            nombre = cursos[row_idx].get('curso') or 'este curso'
+            if self._confirmar_eliminacion("Confirmar eliminación", f"¿Estás seguro de que deseas eliminar el curso virtual:\n\n'{nombre}'?"):
+                if self.edit_row_cv_idx is not None:
+                    self._cancelar_edicion_cv()
+                cursos.pop(row_idx)
+                self.render_cursos_virtuales_tabla(cursos)
+                self.auto_sync_guardar_local_y_cloud()
+
     def _crear_tab_rendimiento(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -2459,7 +2819,10 @@ class InformeCuatrimestralWidget(QWidget):
                     getattr(self, 'lbl_cap_tema', None), getattr(self, 'lbl_cap_imparte', None), getattr(self, 'lbl_cap_part', None), getattr(self, 'lbl_cap_hrs', None),
                     getattr(self, 'lbl_cap_obs', None), getattr(self, 'lbl_srv_info', None), getattr(self, 'lbl_act_info', None),
                     getattr(self, 'lbl_act_nom', None), getattr(self, 'lbl_act_part', None), getattr(self, 'lbl_act_obs', None),
-                    getattr(self, 'lbl_act_mes', None), getattr(self, 'lbl_act_responsable', None), getattr(self, 'lbl_act_horas', None)]:
+                    getattr(self, 'lbl_act_mes', None), getattr(self, 'lbl_act_responsable', None), getattr(self, 'lbl_act_horas', None),
+                    getattr(self, 'lbl_cv_info', None), getattr(self, 'lbl_cv_mes', None), getattr(self, 'lbl_cv_cat', None),
+                    getattr(self, 'lbl_cv_curso', None), getattr(self, 'lbl_cv_plat', None), getattr(self, 'lbl_cv_horas', None),
+                    getattr(self, 'lbl_cv_part', None)]:
             if lbl: lbl.setStyleSheet(lbl_style)
 
         if hasattr(self, 'lbl_firmas_note'):
@@ -2487,7 +2850,10 @@ class InformeCuatrimestralWidget(QWidget):
                     getattr(self, 'txt_act_nombre', None), getattr(self, 'spin_act_part', None),
                     getattr(self, 'txt_act_obs', None), getattr(self, 'spin_pcs', None),
                     getattr(self, 'combo_act_mes', None), getattr(self, 'combo_act_responsable', None),
-                    getattr(self, 'spin_act_horas', None)]:
+                    getattr(self, 'spin_act_horas', None), getattr(self, 'combo_cv_mes', None),
+                    getattr(self, 'combo_cv_categoria', None), getattr(self, 'txt_cv_curso', None),
+                    getattr(self, 'combo_cv_plataforma', None), getattr(self, 'spin_cv_horas', None),
+                    getattr(self, 'combo_cv_participante', None)]:
             if inp: inp.setStyleSheet(input_style)
 
         # 6. Tablas
@@ -2536,7 +2902,7 @@ class InformeCuatrimestralWidget(QWidget):
                 selection-color: #ffffff;
             }}
         """
-        for tbl in [self.table_cap, self.table_srv, self.table_act, self.table_rendimiento, getattr(self, 'table_visitas_mes', None)]:
+        for tbl in [self.table_cap, self.table_srv, self.table_act, getattr(self, 'table_cv', None), self.table_rendimiento, getattr(self, 'table_visitas_mes', None)]:
             if tbl:
                 tbl.setStyleSheet(table_style)
                 tbl.verticalHeader().setVisible(False)
@@ -2729,6 +3095,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.current_anio = self.spin_anio.value()
         self.current_cuatrimestre = self.combo_cuat.currentData()
         self._on_periodo_actividades()
+        self._on_periodo_cursos_virtuales()
         self._on_periodo_capacitaciones()
         self.actualizar_combo_meses()
         self.actualizar_encabezado_titulo()
@@ -2781,6 +3148,7 @@ class InformeCuatrimestralWidget(QWidget):
             if hasattr(self, 'table_cap'): self.table_cap.setRowCount(0)
             if hasattr(self, 'table_srv'): self.table_srv.setRowCount(0)
             if hasattr(self, 'table_act'): self.table_act.setRowCount(0)
+            if hasattr(self, 'table_cv'): self.table_cv.setRowCount(0)
             if hasattr(self, 'table_visitas_mes'): self.table_visitas_mes.setRowCount(0)
             if hasattr(self, 'table_rendimiento'): self.table_rendimiento.setRowCount(0)
 
@@ -2887,6 +3255,7 @@ class InformeCuatrimestralWidget(QWidget):
                     c_caps = data_cloud.get('capacitaciones', [])
                     c_srvs = data_cloud.get('servicios', [])
                     c_acts = data_cloud.get('otras_actividades', [])
+                    c_cvs = data_cloud.get('cursos_virtuales')
 
                     # Limpiar e insertar en SQLite local ÚNICAMENTE lo descargado de Supabase
                     db.save_informe_cuatrimestral_local(
@@ -2896,13 +3265,15 @@ class InformeCuatrimestralWidget(QWidget):
                         header_data=c_hdr,
                         capacitaciones=c_caps,
                         servicios=c_srvs,
-                        otras_actividades=c_acts
+                        otras_actividades=c_acts,
+                        cursos_virtuales=c_cvs
                     )
                     data_local = {
                         "header": c_hdr,
                         "capacitaciones": c_caps,
                         "servicios": c_srvs,
-                        "otras_actividades": c_acts
+                        "otras_actividades": c_acts,
+                        "cursos_virtuales": c_cvs or []
                     }
                 else:
                     # MODO OFFLINE: sin conexión a Supabase, usar datos locales
@@ -2992,6 +3363,10 @@ class InformeCuatrimestralWidget(QWidget):
 
             # 4. Pestaña Otras Actividades
             self.render_actividades_tabla(acts)
+
+            # Cursos Virtuales (Metas 2027)
+            if self._periodo_usa_reglas_2027():
+                self.render_cursos_virtuales_tabla(data_local.get('cursos_virtuales') or [])
 
             # 5. Pestaña Estadística y Cumplimiento (Recalcular con la nueva BD de Access)
             self.actualizar_cuadro_visitas()
@@ -3470,6 +3845,10 @@ class InformeCuatrimestralWidget(QWidget):
         # Si salimos de la pestaña de Actividades y hay edición activa → cancelar
         if index != idx_act and getattr(self, 'edit_row_act_idx', None) is not None:
             self._cancelar_edicion_act()
+
+        if (index != self.tabs.indexOf(self.tab_cursos_virtuales)
+                and getattr(self, 'edit_row_cv_idx', None) is not None):
+            self._cancelar_edicion_cv()
 
         # Si entramos a la pestaña de Catálogo de Infoplazas → sincronizar período actual
         if hasattr(self, 'tab_infoplazas') and self.tab_infoplazas and index == self.tabs.indexOf(self.tab_infoplazas):
@@ -4202,6 +4581,8 @@ class InformeCuatrimestralWidget(QWidget):
             if caps: self.render_capacitaciones_tabla(caps)
             if srvs: self.render_servicios_tabla(srvs)
             if acts: self.render_actividades_tabla(acts)
+            cvs = data_local.get('cursos_virtuales') or []
+            if cvs and self._periodo_usa_reglas_2027(): self.render_cursos_virtuales_tabla(cvs)
 
         self.actualizar_cuadro_visitas()
         self.actualizar_tarjeta_rendimiento()
@@ -4520,6 +4901,7 @@ class InformeCuatrimestralWidget(QWidget):
             return
 
         hdr, caps, srvs, acts = self._recopilar_payload_completo()
+        cvs = self._recopilar_cursos_virtuales()
 
         # 1. Guardar localmente en SQLite al instante (~1ms)
         try:
@@ -4530,13 +4912,14 @@ class InformeCuatrimestralWidget(QWidget):
                 header_data=hdr,
                 capacitaciones=caps,
                 servicios=srvs,
-                otras_actividades=acts
+                otras_actividades=acts,
+                cursos_virtuales=cvs
             )
         except Exception as e:
             print(f"[LOCAL_SAVE_WARN] Error guardando local: {e}")
 
         # 2. Programar la sincronización cloud en segundo plano
-        self._pending_sync_payload = (hdr, caps, srvs, acts)
+        self._pending_sync_payload = (hdr, caps, srvs, acts, cvs)
         self.debounce_sync_timer.stop()
         self.debounce_sync_timer.setInterval(200 if silent else 0)
         self.debounce_sync_timer.start()
@@ -4546,7 +4929,7 @@ class InformeCuatrimestralWidget(QWidget):
         if not hasattr(self, '_pending_sync_payload') or not self._pending_sync_payload:
             return
 
-        hdr, caps, srvs, acts = self._pending_sync_payload
+        hdr, caps, srvs, acts, cvs = self._pending_sync_payload
 
         # Reutilizar o lanzar hilo secundario sin congelar UI
         if hasattr(self, 'sync_thread') and self.sync_thread and self.sync_thread.isRunning():
@@ -4560,7 +4943,8 @@ class InformeCuatrimestralWidget(QWidget):
             caps=caps,
             srvs=srvs,
             acts=acts,
-            parent=self
+            parent=self,
+            cvs=cvs
         )
         self.sync_thread.start()
 
