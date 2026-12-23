@@ -13,6 +13,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 - S6 Records table: column «Puntos meta» shows only the total; tooltip shows "categoría X + duración Y + imparte Z = N pts". Participantes, horas and Puntos meta centered.
 - S7 Month summary strip above the form: one card per evaluated month up to the current one, 4 visible, horizontally scrollable, opens scrolled to the current month.
 - S8 "Septiembre a noviembre 2026: el Dinamizador responsable podrá editar los registros ya cargados para completar los campos nuevos."
+- S10 Reports before September 2026 are read-only for Dinamizadores; administrators can still edit them (L15: "Informes anteriores a septiembre 2026" / "Admin puede editar"). The «Idiomas»/«Otras» old-category edit block (L14 F1) stays as is ("dejarlo así").
 - S9 Compatibility: reports up to August 2026 still display and export the same, including «Exportar Consolidado» of Avance Nacional and the PDF.
 
 ## Tasks
@@ -25,7 +26,8 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 | T4 Actividades tab: Mes, Duración, Responsable, points column | S2, S4–S6, S8 | worker (assess medium, no review due) | 696a834 |
 | T5 Cursos Virtuales tab | S3, S5, S6 | inline, test-first | da52b78 |
 | T6 Month summary strip | S7 | worker (context backstop), test-first | 97c702b |
-| T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | — |
+| T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | 801b952 (log) |
+| T8 Read-only pre-Sep-2026 reports for non-admins | S10 | worker, test-first + verify (Risk item 2) | — |
 
 ## Log
 
@@ -43,3 +45,4 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 - L12 (2026-12-10) T6 done in 97c702b (worker + parent check). Deviations kept: half-up rounding like the mockup (Fraction), year added to card title only when the strip spans two years, small heading per strip, states «cargando…» / «sin datos». Suite was 146 s: TiraMesesVistaTest show() triggered InfoplazasTabWidget.showEvent -> load_data (~30 s each when another test loaded the real catalog first); fixed in the test by stubbing load_data. Earlier widget tests now pin hoy_actual(). Suite 199 OK in 23 s.
 - L13 (2026-12-10) User: "ok, anota eso en lo pendiente para mañana, ya hoy no me da tiempo de revisar." Pending for 2026-12-11: (1) user reviews T6 strip in the app (Sep-Dec 2026 report, add a record and check the month card updates; use a test Infoplaza, dev app writes to production Supabase) and decides on the extras not in the mockup (strip heading, «cargando…»/«sin datos» states, year in card title across years); (2) then T7 compatibility check (reports <= Aug 2026, PDF, Exportar Consolidado); (3) choose delivery shape for the ~4.4k-line branch (chained PRs).
 - L14 (2026-12-23) User: "si, haz t7 mientras reviso por favor". T7 verify (independent, differential vs v4.0.5.1 with recorded REST, no production writes): S9 met for display, PDF (template HTML byte-identical), Exportar Consolidado (file unchanged, identical sheets) and save/sync of old periods (no new keys, no cursos_virtuales). Suite 199 OK. Finding F1 confirmed by parent read-only REST query: the migration's UPDATE-by-name turned pre-existing "Idiomas" (CAPACITACION) and "Otras" (ACTIVIDAD) into official categories (vigente_desde 2026-09), so `categorias_*_para_periodo` drops them from old-period combos; editing such a record blanks the category and blocks save with "Selección Obligatoria". Affected production records before Sep 2026: 56 capacitaciones "Idiomas" (2026 C2, 23 Infoplazas) and 462 otras actividades "Otras". T7 stays open until F1 is fixed.
+- L15 (2026-12-23) User on F1: "dejarlo así y permitir la edición solo de noviembre en adelante. es posible?" Clarified: block "Informes anteriores a septiembre 2026"; "Admin puede editar". S8 (Sep-Nov editable) unchanged. Added S10/T8.
