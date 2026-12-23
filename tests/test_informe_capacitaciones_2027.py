@@ -319,6 +319,7 @@ class PestanaCapacitacionesTest(unittest.TestCase):
 
     def test_periodo_anterior_agrega_sin_imparte_ni_minimo(self):
         self.ir_a_periodo(2026, 2)
+        self.w.actualizar_modo_facilitador(True)  # S10: solo el administrador edita informes anteriores a sept. 2026
         w = self.w
         w.infoplaza_id = "7"
         w.combo_cap_categoria.setCurrentIndex(w.combo_cap_categoria.findText(CAT_ANTIGUA))
