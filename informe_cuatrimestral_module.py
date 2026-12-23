@@ -3645,7 +3645,10 @@ class InformeCuatrimestralWidget(QWidget):
 
         # 1. BLOQUEAR ABSOLUTAMENTE CUALQUIER PUSH A SUPABASE MIENTRAS DURE LA DESCARGA/CONMUTACIÓN
         self._is_pulling_from_cloud = True
-        self.debounce_sync_timer.stop()
+        # Una edición aún no enviada se sube ahora a SU período antes de cambiar de informe
+        if self.debounce_sync_timer.isActive():
+            self.debounce_sync_timer.stop()
+            self._ejecutar_sincronizacion_background()
         self._limpiar_interfaz_completa()
 
         try:
@@ -5364,6 +5367,8 @@ class InformeCuatrimestralWidget(QWidget):
 
         # 2. Programar la sincronización cloud en segundo plano
         self._pending_sync_payload = (hdr, caps, srvs, acts, cvs)
+        # Destino fijado al guardar: el envío diferido no depende del período o rol posteriores
+        self._pending_sync_destino = (self.infoplaza_id, self.current_anio, self.current_cuatrimestre)
         self.debounce_sync_timer.stop()
         self.debounce_sync_timer.setInterval(200 if silent else 0)
         self.debounce_sync_timer.start()
@@ -5373,20 +5378,22 @@ class InformeCuatrimestralWidget(QWidget):
         if not hasattr(self, '_pending_sync_payload') or not self._pending_sync_payload:
             return
 
-        if self._periodo_solo_lectura():
-            self._pending_sync_payload = None
-            return
-
+        # S10 ya se aplicó al guardar (auto_sync_guardar_local_y_cloud): solo hay carga pendiente
+        # si el informe era editable en ese momento, así que se envía al período donde se editó.
         hdr, caps, srvs, acts, cvs = self._pending_sync_payload
+        infoplaza_id, anio, cuatrimestre = getattr(self, '_pending_sync_destino', None) or (
+            self.infoplaza_id, self.current_anio, self.current_cuatrimestre)
+        self._pending_sync_payload = None
+        self._pending_sync_destino = None
 
         # Reutilizar o lanzar hilo secundario sin congelar UI
         if hasattr(self, 'sync_thread') and self.sync_thread and self.sync_thread.isRunning():
             self.sync_thread.wait(100)
 
         self.sync_thread = InformeCuatrimestralSyncThread(
-            infoplaza_id=self.infoplaza_id,
-            anio=self.current_anio,
-            cuatrimestre=self.current_cuatrimestre,
+            infoplaza_id=infoplaza_id,
+            anio=anio,
+            cuatrimestre=cuatrimestre,
             header_data=hdr,
             caps=caps,
             srvs=srvs,

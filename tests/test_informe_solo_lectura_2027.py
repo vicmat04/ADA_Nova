@@ -349,6 +349,83 @@ class SoloLecturaTest(unittest.TestCase):
         self.assertTrue(w.form_box_cap.isEnabled())
         self.assertTrue(w.lbl_solo_lectura.isHidden())
 
+    # --- sincronización pendiente: sube al período donde se editó ---
+
+    def destino_subido(self):
+        kwargs = self.hilo.call_args.kwargs
+        return kwargs["infoplaza_id"], kwargs["anio"], kwargs["cuatrimestre"]
+
+    def test_admin_que_pierde_el_rol_igual_sube_su_edicion(self):
+        w = self.w
+        w.actualizar_modo_facilitador(True)
+        self.ir_a_periodo(2026, 2)
+        self.llenar_cap()
+        w.agregar_capacitacion()
+        w.actualizar_modo_facilitador(False)
+        w._ejecutar_sincronizacion_background()
+        self.hilo.assert_called_once()
+        self.assertEqual(self.destino_subido(), ("7", 2026, 2))
+
+    def test_edicion_pendiente_se_sube_a_su_periodo_al_cambiar_de_periodo(self):
+        w = self.w
+        self.ir_a_periodo(2026, 3)
+        self.llenar_cap(CAT_OFICIAL)
+        w.combo_cap_imparte.setCurrentIndex(1)
+        w.agregar_capacitacion()
+        self.hilo.assert_not_called()
+        self.ir_a_periodo(2026, 2)
+        self.hilo.assert_called_once()
+        self.assertEqual(self.destino_subido(), ("7", 2026, 3))
+        w._ejecutar_sincronizacion_background()
+        self.hilo.assert_called_once()
+
+    # --- más puntos de entrada en período cerrado ---
+
+    def test_senales_programaticas_no_guardan_en_c2(self):
+        self.ir_a_periodo(2026, 2)
+        w = self.w
+        self.render_registros()
+        w.table_srv.item(0, 2).setText("x")
+        chk = w.table_srv.cellWidget(0, 0).findChild(QCheckBox)
+        chk.setChecked(not chk.isChecked())
+        w.table_cap.item(0, w._col_cap("participantes")).setText("99")
+        w.debounce_sync_timer.timeout.emit()
+        self.assert_nada_guardado()
+
+    def test_todos_los_puntos_de_entrada_rechazan_en_c2(self):
+        self.ir_a_periodo(2026, 2)
+        w = self.w
+        self.render_registros()
+        with patch.object(informe, "NuevoServicioDialog") as dialogo:
+            w.agregar_servicio_personalizado()
+            w.agregar_actividad()
+            w.agregar_curso_virtual()
+            w._on_table_srv_double_clicked(w.table_srv.model().index(0, 2))
+            self.assertEqual(dialogo.call_count, 0)
+        self.assertEqual(w.table_act.rowCount(), 1)
+        self.assert_nada_guardado()
+
+    def test_indice_de_edicion_no_sobrevive_al_cambio_de_periodo(self):
+        self.ir_a_periodo(2026, 3)
+        w = self.w
+        w.render_capacitaciones_tabla([
+            {"mes": "Octubre", "categoria": CAT_OFICIAL, "tema": "A", "participantes": 3,
+             "horas": 2.0, "observaciones": "", "imparte": "Dinamizador"}])
+        w._on_table_cap_double_clicked(w.table_cap.model().index(0, 0))
+        self.ir_a_periodo(2026, 2)
+        self.ir_a_periodo(2026, 3)
+        self.assertIsNone(w.edit_row_cap_idx)
+
+    def test_descarga_de_nube_en_c2_no_sube_nada(self):
+        self.ir_a_periodo(2026, 2)
+        self.supabase.pull_informe_full.return_value = (
+            {"header": {"cant_computadoras": 7}, "capacitaciones": [], "servicios": [],
+             "otras_actividades": []}, None)
+        self.w.cargar_informe_actual(force_cloud_pull=True)
+        self.hilo.assert_not_called()
+        self.supabase.push_informe_full.assert_not_called()
+        self.assert_bloqueado(True)
+
 
 if __name__ == "__main__":
     unittest.main()
