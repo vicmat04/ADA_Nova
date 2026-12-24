@@ -14,9 +14,9 @@ from datetime import date, datetime
 from typing import Dict, List, Any, Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QEvent
-from PyQt5.QtGui import QColor, QFont, QDesktopServices
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QDesktopServices
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QGroupBox, QMessageBox, QFrame,
     QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar, QAbstractItemView
@@ -325,6 +325,25 @@ class InformeCuatrimestralSyncThread(QThread):
             print(f"[BG_SYNC_WARN] Error sincronizando en segundo plano con Supabase: {e}")
 
 
+def _ancho_texto(textos, px: int = 13, negrita: bool = False) -> int:
+    """Ancho en píxeles del más ancho de `textos` con la tipografía de la aplicación a `px` píxeles."""
+    fuente = QFont(QApplication.font())
+    fuente.setPixelSize(px)
+    fuente.setBold(negrita)
+    metricas = QFontMetrics(fuente)
+    return max(metricas.horizontalAdvance(t) for t in textos)
+
+
+def ancho_combo_meses() -> int:
+    """Ancho del selector «Mes» del formulario: cabe el mes más largo con su relleno (10 px por lado) y la flecha."""
+    return _ancho_texto(metas2027_reglas.MESES, negrita=True) + 20 + 40
+
+
+def ancho_columna_mes() -> int:
+    """Ancho de la columna «Mes» de las tablas: cabe «Falta completar» y el mes más largo con el relleno de la celda."""
+    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE]) + 16 + 14
+
+
 def hoy_actual() -> date:
     """Fecha de hoy; los tests la reemplazan para que la tira de meses sea determinista."""
     return date.today()
@@ -396,9 +415,6 @@ class TarjetaMesWidget(QFrame):
         self.barra.setValue(int(round(t.progreso * 1000)))
         self.chip_actual.setVisible(t.actual)
         self.setToolTip(f"{t.nombre} {t.anio}")
-        if t.estado == "sin_datos":
-            self.setToolTip(f"{t.nombre} {t.anio}: no se pudo consultar este período. "
-                            "Se vuelve a intentar al cargar el informe.")
         if t.actual != self._actual:
             self._actual = t.actual
             self._aplicar_estilo()
@@ -431,26 +447,29 @@ class TiraMesesWidget(QFrame):
     VISIBLES = 4
     ESPACIO = 10
 
-    def __init__(self, titulo: str, parent=None, is_dark=False):
+    ALTO_BARRA = 18     # alto que se reserva a la barra de desplazamiento cuando hay más de 4 meses
+
+    def __init__(self, parent=None, is_dark=False):
         super().__init__(parent)
         self.setObjectName("TiraMeses")
         self._dark = is_dark
         self._claves = []
         self._tarjetas = []
         self._pendiente_final = False
+        # la tira ocupa solo lo que necesita: si no, el diseño le reparte el espacio sobrante en vertical
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        self.lbl_titulo = QLabel(titulo)
-        lay.addWidget(self.lbl_titulo)
 
         self.scroll = QScrollArea()
+        self.scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 18)
+        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 2)
         self.contenedor = QWidget()
         self.contenedor.setObjectName("TiraContenedor")
         self._fila = QHBoxLayout(self.contenedor)
@@ -460,6 +479,10 @@ class TiraMesesWidget(QFrame):
         self.scroll.setWidget(self.contenedor)
         self.scroll.viewport().installEventFilter(self)
         lay.addWidget(self.scroll)
+        self.lbl_aviso = QLabel()
+        self.lbl_aviso.setWordWrap(False)
+        self.lbl_aviso.setVisible(False)
+        lay.addWidget(self.lbl_aviso)
         self._aplicar_estilo()
 
     @staticmethod
@@ -470,9 +493,21 @@ class TiraMesesWidget(QFrame):
     def tarjetas(self) -> list:
         return list(self._tarjetas)
 
+    @staticmethod
+    def texto_aviso_sin_mes(cantidad: int) -> str:
+        if cantidad == 1:
+            return "1 registro sin mes: complétalo para que sume"
+        return f"{cantidad} registros sin mes: complétalos para que sumen"
+
+    def set_sin_mes(self, cantidad: int):
+        """Aviso de una línea con los registros sin mes (no suman en ningún mes); oculto si no hay."""
+        self.lbl_aviso.setVisible(cantidad > 0)
+        if cantidad > 0:
+            self.lbl_aviso.setText(self.texto_aviso_sin_mes(cantidad))
+
     def set_tarjetas(self, tarjetas: list):
         claves = [(t.anio, t.mes) for t in tarjetas]
-        mostrar_anio = len({t.anio for t in tarjetas}) > 1
+        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + (self.ALTO_BARRA if len(tarjetas) > self.VISIBLES else 2))
         if claves != self._claves:
             for w in self._tarjetas:
                 self._fila.removeWidget(w)
@@ -484,7 +519,7 @@ class TiraMesesWidget(QFrame):
             self._claves = claves
             self._pendiente_final = True
         for w, t in zip(self._tarjetas, tarjetas):
-            w.actualizar(t, f"{t.nombre} {t.anio}" if mostrar_anio else t.nombre)
+            w.actualizar(t, t.nombre)
         self._aplicar_anchos()
         if self._pendiente_final:
             QTimer.singleShot(0, self._ir_al_final)
@@ -496,8 +531,8 @@ class TiraMesesWidget(QFrame):
         self._aplicar_estilo()
 
     def _aplicar_estilo(self):
-        sec = "#94a3b8" if self._dark else "#64748b"
-        self.lbl_titulo.setStyleSheet(f"color: {sec}; font-size: 12px; font-weight: bold;")
+        aviso = "#fbbf24" if self._dark else "#b45309"
+        self.lbl_aviso.setStyleSheet(f"color: {aviso}; font-size: 12px;")
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }"
                                   "QWidget#TiraContenedor { background: transparent; }")
         self.scroll.viewport().setAutoFillBackground(False)
@@ -1680,7 +1715,6 @@ class InformeCuatrimestralWidget(QWidget):
         # Tira de meses (Metas 2027): datos de otros cuatrimestres y consultas en curso
         self._tiras = {}
         self._tira_cache = {}       # (infoplaza, anio, cuatrimestre) -> {clave de tira: registros}
-        self._tira_errores = {}     # (infoplaza, anio, cuatrimestre) -> mensaje del último intento fallido
         self._tira_pendientes = set()
         self._tira_hilos = []
 
@@ -2089,7 +2123,7 @@ class InformeCuatrimestralWidget(QWidget):
         form_layout.setAlignment(Qt.AlignVCenter)
 
         self.combo_cap_mes = QComboBox()
-        self.combo_cap_mes.setFixedWidth(95)
+        self.combo_cap_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_cap_categoria = QComboBox()
         self.combo_cap_categoria.setMinimumWidth(160)
@@ -2196,9 +2230,7 @@ class InformeCuatrimestralWidget(QWidget):
                   "virtuales": "cursos_virtuales"}
 
     def _crear_tira(self, clave: str) -> "TiraMesesWidget":
-        comp = metas2027_reglas.COMPROMISOS[clave]
-        tira = TiraMesesWidget(f"{comp.nombre} · meta {comp.meta} pts = {comp.valor} %",
-                               is_dark=self.is_dark_mode)
+        tira = TiraMesesWidget(is_dark=self.is_dark_mode)
         tira.setVisible(self._periodo_usa_reglas_2027())
         self._tiras[clave] = tira
         return tira
@@ -2245,6 +2277,7 @@ class InformeCuatrimestralWidget(QWidget):
         hoy = hoy_actual()
         periodo = (self.current_anio, self.current_cuatrimestre)
         por_mes_vivo = metas2027_reglas.puntos_por_mes(vivos, lambda r: self._puntos_de_registro(clave, r))
+        tira.set_sin_mes(sum(1 for r in vivos if metas2027_reglas.nombre_mes(r.get("mes")) is None))
         tarjetas = []
         for anio, mes in metas2027_reglas.meses_evaluados(hoy):
             cuat = metas2027_reglas.cuatrimestre_de_mes(mes)
@@ -2257,10 +2290,9 @@ class InformeCuatrimestralWidget(QWidget):
                 if registros is not None:
                     por_mes = metas2027_reglas.puntos_por_mes(registros, lambda r: self._puntos_de_registro(clave, r))
                     estado, puntos = self._estado_mes(por_mes, nombre)
-                elif llave in self._tira_errores or not self.infoplaza_id:
-                    estado, puntos = "sin_datos", None
                 else:
-                    estado, puntos = "cargando", None
+                    # aún no baja (o no se pudo consultar): se ve como un mes sin registros, como en el mockup
+                    estado, puntos = "vacio", None
             tarjetas.append(metas2027_reglas.tarjeta_mes(anio, mes, clave, estado, puntos, hoy))
         tira.set_tarjetas(tarjetas)
 
@@ -2297,10 +2329,7 @@ class InformeCuatrimestralWidget(QWidget):
         self._tira_pendientes.discard(llave)
         self._tira_hilos = [h for h in self._tira_hilos
                             if (h.infoplaza_id, h.anio, h.cuatrimestre) != llave]
-        if error or not datos:
-            self._tira_errores[llave] = error or "sin datos"
-        else:
-            self._tira_errores.pop(llave, None)
+        if not error and datos:
             entrada = self._tira_cache.setdefault(llave, {})
             for clave, campo in self._TIRA_NUBE.items():
                 # lo que ya viene de las tablas es más reciente que lo bajado: no se pisa
@@ -2369,7 +2398,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_cap.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_cap.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "tema": (QHeaderView.Stretch, None), "imparte": (QHeaderView.ResizeToContents, None),
             "participantes": (QHeaderView.Fixed, 110), "horas": (QHeaderView.Fixed, 75),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
@@ -2464,10 +2493,11 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self.tira_actividades)
 
         self.form_box_act = QGroupBox("➕ Agregar Nueva Actividad Especial")
+        self.form_box_act.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         form_layout = QHBoxLayout(self.form_box_act)
 
         self.combo_act_mes = QComboBox()
-        self.combo_act_mes.setFixedWidth(95)
+        self.combo_act_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_act_categoria = QComboBox()
         self.combo_act_categoria.setMinimumWidth(160)
@@ -2592,7 +2622,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_act.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_act.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "actividad": (QHeaderView.Stretch, None), "responsable": (QHeaderView.ResizeToContents, None),
             "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, 130),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
@@ -2659,10 +2689,11 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self.tira_cursos_virtuales)
 
         self.form_box_cv = QGroupBox("➕ Agregar Curso Virtual")
+        self.form_box_cv.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         form_layout = QHBoxLayout(self.form_box_cv)
 
         self.combo_cv_mes = QComboBox()
-        self.combo_cv_mes.setFixedWidth(95)
+        self.combo_cv_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_cv_categoria = QComboBox()
         self.combo_cv_categoria.addItem("-- Seleccionar Categoría --")
@@ -2725,7 +2756,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_cv.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_cv.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "curso": (QHeaderView.Stretch, None), "plataforma": (QHeaderView.ResizeToContents, None),
             "participante": (QHeaderView.ResizeToContents, None), "horas": (QHeaderView.Fixed, 80),
             "puntos": (QHeaderView.Fixed, 105), "accion": (QHeaderView.Fixed, 125),
@@ -3218,7 +3249,8 @@ class InformeCuatrimestralWidget(QWidget):
         for g in [getattr(self, 'group_pcs', None), getattr(self, 'group_firmas', None), 
                   getattr(self, 'group_obs', None), getattr(self, 'group_rend', None),
                   getattr(self, 'group_visitas_mes', None),
-                  getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None)]:
+                  getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None),
+                  getattr(self, 'form_box_cv', None)]:
             if g: g.setStyleSheet(group_style)
 
         # 5. Form Field Labels
