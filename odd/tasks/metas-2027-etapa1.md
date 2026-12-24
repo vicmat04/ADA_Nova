@@ -28,7 +28,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 | T5 Cursos Virtuales tab | S3, S5, S6 | inline, test-first | da52b78 |
 | T6 Month summary strip | S7 | worker (context backstop), test-first | 97c702b |
 | T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | 801b952 (log) |
-| T9 T6 review fixes (layout, widths, CV box style, sin-mes notice, drop extras) | S7, S11 | worker (context backstop), test-first where testable | — |
+| T9 T6 review fixes (layout, widths, CV box style, sin-mes notice, drop extras) | S7, S11 | worker (context backstop), test-first where testable | be504f7 |
 | T8 Read-only pre-Sep-2026 reports for non-admins | S10 | worker, test-first + verify (Risk item 2) | c0e032d |
 
 ## Log
