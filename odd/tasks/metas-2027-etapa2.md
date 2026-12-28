@@ -51,7 +51,7 @@ Out of scope: Etapa 3 (Desafío: tab «Desafío del mes» `index.html:405-435`, 
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 Pure calculation module (new file, no UI/DB): month evaluation per Infoplaza from records, totals in tenths, acumulado, regional/national averages, ranking, color bands; reuses `metas2027_reglas` | S1, S2, S3, S9, S10, S11 | inline, test-first (examples from `PROPUESTA.md:§2`) | — |
+| T1 Pure calculation module (new file, no UI/DB): month evaluation per Infoplaza from records, totals in tenths, acumulado, regional/national averages, ranking, color bands; reuses `metas2027_reglas` | S1, S2, S3, S9, S10, S11 | inline, test-first (examples from `PROPUESTA.md:§2`) | `03ac073` |
 | T2 Data access: add `get_all_cursos_virtuales` + national period loader (paginated, background thread) in `cuatrimestral_supabase_manager.py`; catalog of Infoplazas (name, regional) — **HIGH RISK: shared code** (`cuatrimestral_supabase_manager.py` is used by the Informe and the exports) | S10, S11, S14 | worker + verify (differential vs main for existing helpers) | — |
 | T3 Histórico data: migration SQL `metas_historico_2025_2026` + one-time import + read helper — **HIGH RISK: data/schema** (new Supabase table; user runs the SQL, backup first, as Etapa 1 L4) | S12 | blocked by D9/D10; worker + verify | — |
 | T4 Menu insertion: sidebar button id 6, page appended at index 6, refresh on show, Guerrero notification — **HIGH RISK: shared code** (`ADA_Nova.py`, main window; existing lines listed in S4 stay untouched) | S4, S5, S14 | worker + verify (diff check of untouched lines, manual run) | — |
