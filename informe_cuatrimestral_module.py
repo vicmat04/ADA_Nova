@@ -2600,6 +2600,9 @@ class InformeCuatrimestralWidget(QWidget):
     ANCHO_AGREGAR = 250
     ALTO_CAMPO = 38
     PADDING_BOTON = 16      # a cada lado del texto de CANCELAR / ACTUALIZAR
+    HOLGURA_BOTON = 40      # aire extra: en Windows real el texto se dibuja más ancho que la medida (L23)
+    MIN_CANCELAR = 160
+    MIN_ACTUALIZAR = 200
     SEPARACION_BOTONES = 6
     TEXTO_ACTUALIZAR = "✔ ACTUALIZAR"
 
@@ -2614,8 +2617,8 @@ class InformeCuatrimestralWidget(QWidget):
     @classmethod
     def _anchos_edicion(cls) -> tuple:
         """(ancho de CANCELAR, ancho de ACTUALIZAR, ancho de la celda en modo edición)."""
-        cancelar = cls._ancho_boton(TEXTO_CANCELAR_EDICION, 14)
-        actualizar = cls._ancho_boton(cls.TEXTO_ACTUALIZAR, 15)
+        cancelar = max(cls.MIN_CANCELAR, cls._ancho_boton(TEXTO_CANCELAR_EDICION, 14) + cls.HOLGURA_BOTON)
+        actualizar = max(cls.MIN_ACTUALIZAR, cls._ancho_boton(cls.TEXTO_ACTUALIZAR, 15) + cls.HOLGURA_BOTON)
         return cancelar, actualizar, max(cls.ANCHO_AGREGAR, cancelar + cls.SEPARACION_BOTONES + actualizar)
 
     def _campo_formulario(self, etiqueta: QLabel, campo: QWidget, ancho: Optional[int] = None,

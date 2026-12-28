@@ -407,6 +407,17 @@ class BotonesEdicionTest(VisualBase):
             self.assertEqual(cancelar.text(), "CANCELAR", nombre)
             self.assertEqual(agregar.text(), "✔ ACTUALIZAR", nombre)
 
+    def test_botones_de_edicion_tienen_ancho_holgado(self):
+        """L23: "los botones cancelar y actualizar, deben ser más anchos" (en Windows real se cortaban)."""
+        self.preparar(1650)
+        for nombre, tab, agregar, cancelar, tabla, col, manejador in self.pestanas_edicion():
+            self.abrir(tab)
+            self.editar(tabla, col, manejador)
+            self.assertGreaterEqual(cancelar.width(), 160, nombre)
+            self.assertGreaterEqual(agregar.width(), 200, nombre)
+            for boton in (cancelar, agregar):
+                self.assertGreaterEqual(boton.width(), self.texto_necesario(boton) + 40, nombre)
+
     def test_cada_boton_cabe_completo_en_modo_edicion(self):
         for ancho in (1366, 1650):
             self.preparar(ancho)
