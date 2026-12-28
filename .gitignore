@@ -54,3 +54,6 @@ session_current.json
 .gemini/
 graphify-out/
 supabase_credentials.json
+
+# Local data backups (production snapshots)
+backups/

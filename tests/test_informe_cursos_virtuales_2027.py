@@ -243,6 +243,7 @@ class PestanaCursosVirtualesTest(unittest.TestCase):
 
     def test_periodo_anterior_no_toca_cursos_virtuales(self):
         self.ir_a_periodo(2026, 2)
+        self.w.actualizar_modo_facilitador(True)  # S10: solo el administrador edita informes anteriores a sept. 2026
         self.w.infoplaza_id = "7"
         self.w.auto_sync_guardar_local_y_cloud()
         self.assertIsNone(self.db.save_informe_cuatrimestral_local.call_args.kwargs["cursos_virtuales"])

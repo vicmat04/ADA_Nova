@@ -14,12 +14,12 @@ from datetime import date, datetime
 from typing import Dict, List, Any, Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QEvent
-from PyQt5.QtGui import QColor, QFont, QDesktopServices
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QDesktopServices
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QGroupBox, QMessageBox, QFrame,
-    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar
+    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar, QAbstractItemView
 )
 
 from database_manager import db
@@ -200,6 +200,7 @@ MSG_CV_CURSO = "Ingrese el nombre del curso."
 MSG_CV_PLATAFORMA = "Por favor seleccione la plataforma del curso."
 MSG_CV_PARTICIPANTE = "Por favor seleccione quién completó el curso (Usuario de la Infoplaza o Dinamizador)."
 TITULO_TAB_CURSOS_VIRTUALES = "Cursos Virtuales"
+AVISO_SOLO_LECTURA = "Informe cerrado: los informes anteriores a septiembre 2026 son de solo lectura."
 
 # Registro completo de cada fila (incluye observaciones, que no tienen columna); va en la celda de mes.
 ROL_CV_REGISTRO = Qt.UserRole + 5
@@ -324,6 +325,25 @@ class InformeCuatrimestralSyncThread(QThread):
             print(f"[BG_SYNC_WARN] Error sincronizando en segundo plano con Supabase: {e}")
 
 
+def _ancho_texto(textos, px: int = 13, negrita: bool = False) -> int:
+    """Ancho en píxeles del más ancho de `textos` con la tipografía de la aplicación a `px` píxeles."""
+    fuente = QFont(QApplication.font())
+    fuente.setPixelSize(px)
+    fuente.setBold(negrita)
+    metricas = QFontMetrics(fuente)
+    return max(metricas.horizontalAdvance(t) for t in textos)
+
+
+def ancho_combo_meses() -> int:
+    """Ancho del selector «Mes» del formulario: cabe el mes más largo con su relleno (10 px por lado) y la flecha."""
+    return _ancho_texto(metas2027_reglas.MESES, negrita=True) + 20 + 40
+
+
+def ancho_columna_mes() -> int:
+    """Ancho de la columna «Mes» de las tablas: cabe «Falta completar» y el mes más largo con el relleno de la celda."""
+    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE]) + 16 + 14
+
+
 def hoy_actual() -> date:
     """Fecha de hoy; los tests la reemplazan para que la tira de meses sea determinista."""
     return date.today()
@@ -395,9 +415,6 @@ class TarjetaMesWidget(QFrame):
         self.barra.setValue(int(round(t.progreso * 1000)))
         self.chip_actual.setVisible(t.actual)
         self.setToolTip(f"{t.nombre} {t.anio}")
-        if t.estado == "sin_datos":
-            self.setToolTip(f"{t.nombre} {t.anio}: no se pudo consultar este período. "
-                            "Se vuelve a intentar al cargar el informe.")
         if t.actual != self._actual:
             self._actual = t.actual
             self._aplicar_estilo()
@@ -430,26 +447,29 @@ class TiraMesesWidget(QFrame):
     VISIBLES = 4
     ESPACIO = 10
 
-    def __init__(self, titulo: str, parent=None, is_dark=False):
+    ALTO_BARRA = 18     # alto que se reserva a la barra de desplazamiento cuando hay más de 4 meses
+
+    def __init__(self, parent=None, is_dark=False):
         super().__init__(parent)
         self.setObjectName("TiraMeses")
         self._dark = is_dark
         self._claves = []
         self._tarjetas = []
         self._pendiente_final = False
+        # la tira ocupa solo lo que necesita: si no, el diseño le reparte el espacio sobrante en vertical
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        self.lbl_titulo = QLabel(titulo)
-        lay.addWidget(self.lbl_titulo)
 
         self.scroll = QScrollArea()
+        self.scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 18)
+        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 2)
         self.contenedor = QWidget()
         self.contenedor.setObjectName("TiraContenedor")
         self._fila = QHBoxLayout(self.contenedor)
@@ -459,6 +479,10 @@ class TiraMesesWidget(QFrame):
         self.scroll.setWidget(self.contenedor)
         self.scroll.viewport().installEventFilter(self)
         lay.addWidget(self.scroll)
+        self.lbl_aviso = QLabel()
+        self.lbl_aviso.setWordWrap(False)
+        self.lbl_aviso.setVisible(False)
+        lay.addWidget(self.lbl_aviso)
         self._aplicar_estilo()
 
     @staticmethod
@@ -469,9 +493,21 @@ class TiraMesesWidget(QFrame):
     def tarjetas(self) -> list:
         return list(self._tarjetas)
 
+    @staticmethod
+    def texto_aviso_sin_mes(cantidad: int) -> str:
+        if cantidad == 1:
+            return "1 registro sin mes: complétalo para que sume"
+        return f"{cantidad} registros sin mes: complétalos para que sumen"
+
+    def set_sin_mes(self, cantidad: int):
+        """Aviso de una línea con los registros sin mes (no suman en ningún mes); oculto si no hay."""
+        self.lbl_aviso.setVisible(cantidad > 0)
+        if cantidad > 0:
+            self.lbl_aviso.setText(self.texto_aviso_sin_mes(cantidad))
+
     def set_tarjetas(self, tarjetas: list):
         claves = [(t.anio, t.mes) for t in tarjetas]
-        mostrar_anio = len({t.anio for t in tarjetas}) > 1
+        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + (self.ALTO_BARRA if len(tarjetas) > self.VISIBLES else 2))
         if claves != self._claves:
             for w in self._tarjetas:
                 self._fila.removeWidget(w)
@@ -483,7 +519,7 @@ class TiraMesesWidget(QFrame):
             self._claves = claves
             self._pendiente_final = True
         for w, t in zip(self._tarjetas, tarjetas):
-            w.actualizar(t, f"{t.nombre} {t.anio}" if mostrar_anio else t.nombre)
+            w.actualizar(t, t.nombre)
         self._aplicar_anchos()
         if self._pendiente_final:
             QTimer.singleShot(0, self._ir_al_final)
@@ -495,8 +531,8 @@ class TiraMesesWidget(QFrame):
         self._aplicar_estilo()
 
     def _aplicar_estilo(self):
-        sec = "#94a3b8" if self._dark else "#64748b"
-        self.lbl_titulo.setStyleSheet(f"color: {sec}; font-size: 12px; font-weight: bold;")
+        aviso = "#fbbf24" if self._dark else "#b45309"
+        self.lbl_aviso.setStyleSheet(f"color: {aviso}; font-size: 12px;")
         self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }"
                                   "QWidget#TiraContenedor { background: transparent; }")
         self.scroll.viewport().setAutoFillBackground(False)
@@ -1661,6 +1697,9 @@ class InformeCuatrimestralWidget(QWidget):
         self.infoplaza_id = None
         self.infoplaza_info = {}
         self.is_dark_mode = getattr(main_app, 'is_dark_mode', False) if main_app else False
+        # Administrador = Modo Guerrero/Facilitador de ADA_Nova (S10); ADA_Nova lo actualiza con actualizar_modo_facilitador
+        self.modo_guerrero_activo = getattr(main_app, 'modo_guerrero_activo', False) is True
+        self._solo_lectura_listo = False
 
         # Determinar cuatrimestre sugerido por la fecha actual
         def_year, def_cuat = auto_determinar_cuatrimestre()
@@ -1676,7 +1715,6 @@ class InformeCuatrimestralWidget(QWidget):
         # Tira de meses (Metas 2027): datos de otros cuatrimestres y consultas en curso
         self._tiras = {}
         self._tira_cache = {}       # (infoplaza, anio, cuatrimestre) -> {clave de tira: registros}
-        self._tira_errores = {}     # (infoplaza, anio, cuatrimestre) -> mensaje del último intento fallido
         self._tira_pendientes = set()
         self._tira_hilos = []
 
@@ -1799,6 +1837,15 @@ class InformeCuatrimestralWidget(QWidget):
         header_layout.addWidget(self.chk_modo_prueba)
 
         main_layout.addWidget(self.header_card)
+
+        # Aviso de informe cerrado (S10): visible solo cuando el período es de solo lectura
+        self.lbl_solo_lectura = QLabel(AVISO_SOLO_LECTURA)
+        self.lbl_solo_lectura.setWordWrap(True)
+        self.lbl_solo_lectura.setStyleSheet(
+            "background-color: #fef3c7; color: #92400e; border: 1px solid #f59e0b; "
+            "border-radius: 6px; padding: 6px 12px; font-weight: bold; font-size: 12px;")
+        self.lbl_solo_lectura.setVisible(False)
+        main_layout.addWidget(self.lbl_solo_lectura)
         self.actualizar_encabezado_titulo()
 
         # ---------------------------------------------------------------------
@@ -1845,6 +1892,8 @@ class InformeCuatrimestralWidget(QWidget):
 
         main_layout.addWidget(self.tabs)
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self._solo_lectura_listo = True
+        self._aplicar_modo_solo_lectura()
         self.cargar_catalogos_categorias()
         QTimer.singleShot(200, self.iniciar_precarga_background)
 
@@ -1909,6 +1958,7 @@ class InformeCuatrimestralWidget(QWidget):
     def actualizar_modo_facilitador(self, activo: bool):
         """Actualiza la visibilidad de herramientas exclusivas para facilitadores."""
         self.modo_guerrero_activo = activo
+        self._aplicar_modo_solo_lectura()
         if hasattr(self, 'btn_gestion_cat_cap'):
             self.btn_gestion_cat_cap.setVisible(activo)
         if hasattr(self, 'btn_gestion_cat_act'):
@@ -2073,7 +2123,7 @@ class InformeCuatrimestralWidget(QWidget):
         form_layout.setAlignment(Qt.AlignVCenter)
 
         self.combo_cap_mes = QComboBox()
-        self.combo_cap_mes.setFixedWidth(95)
+        self.combo_cap_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_cap_categoria = QComboBox()
         self.combo_cap_categoria.setMinimumWidth(160)
@@ -2180,9 +2230,7 @@ class InformeCuatrimestralWidget(QWidget):
                   "virtuales": "cursos_virtuales"}
 
     def _crear_tira(self, clave: str) -> "TiraMesesWidget":
-        comp = metas2027_reglas.COMPROMISOS[clave]
-        tira = TiraMesesWidget(f"{comp.nombre} · meta {comp.meta} pts = {comp.valor} %",
-                               is_dark=self.is_dark_mode)
+        tira = TiraMesesWidget(is_dark=self.is_dark_mode)
         tira.setVisible(self._periodo_usa_reglas_2027())
         self._tiras[clave] = tira
         return tira
@@ -2229,6 +2277,7 @@ class InformeCuatrimestralWidget(QWidget):
         hoy = hoy_actual()
         periodo = (self.current_anio, self.current_cuatrimestre)
         por_mes_vivo = metas2027_reglas.puntos_por_mes(vivos, lambda r: self._puntos_de_registro(clave, r))
+        tira.set_sin_mes(sum(1 for r in vivos if metas2027_reglas.nombre_mes(r.get("mes")) is None))
         tarjetas = []
         for anio, mes in metas2027_reglas.meses_evaluados(hoy):
             cuat = metas2027_reglas.cuatrimestre_de_mes(mes)
@@ -2241,10 +2290,9 @@ class InformeCuatrimestralWidget(QWidget):
                 if registros is not None:
                     por_mes = metas2027_reglas.puntos_por_mes(registros, lambda r: self._puntos_de_registro(clave, r))
                     estado, puntos = self._estado_mes(por_mes, nombre)
-                elif llave in self._tira_errores or not self.infoplaza_id:
-                    estado, puntos = "sin_datos", None
                 else:
-                    estado, puntos = "cargando", None
+                    # aún no baja (o no se pudo consultar): se ve como un mes sin registros, como en el mockup
+                    estado, puntos = "vacio", None
             tarjetas.append(metas2027_reglas.tarjeta_mes(anio, mes, clave, estado, puntos, hoy))
         tira.set_tarjetas(tarjetas)
 
@@ -2281,10 +2329,7 @@ class InformeCuatrimestralWidget(QWidget):
         self._tira_pendientes.discard(llave)
         self._tira_hilos = [h for h in self._tira_hilos
                             if (h.infoplaza_id, h.anio, h.cuatrimestre) != llave]
-        if error or not datos:
-            self._tira_errores[llave] = error or "sin datos"
-        else:
-            self._tira_errores.pop(llave, None)
+        if not error and datos:
             entrada = self._tira_cache.setdefault(llave, {})
             for clave, campo in self._TIRA_NUBE.items():
                 # lo que ya viene de las tablas es más reciente que lo bajado: no se pisa
@@ -2295,6 +2340,50 @@ class InformeCuatrimestralWidget(QWidget):
 
     def _periodo_usa_reglas_2027(self) -> bool:
         return metas2027_reglas.usa_reglas_2027(self.current_anio, self.current_cuatrimestre)
+
+    # --- Informes anteriores a septiembre 2026: solo lectura para no administradores (S10) ---
+
+    def _es_administrador(self) -> bool:
+        """Administrador = Modo Guerrero/Facilitador activo (ADA_Nova.toggle_guerrero_mode)."""
+        return bool(getattr(self, 'modo_guerrero_activo', False))
+
+    def _periodo_solo_lectura(self) -> bool:
+        """True si el período cargado es anterior a septiembre 2026 y el usuario no es administrador."""
+        return not self._periodo_usa_reglas_2027() and not self._es_administrador()
+
+    def _rechazar_si_solo_lectura(self) -> bool:
+        """Punto de control de agregar/editar/eliminar: True (sin diálogo) si el informe está cerrado."""
+        return self._periodo_solo_lectura()
+
+    def _bloquear_celdas(self, tabla, bloqueado: bool):
+        """Habilita o deshabilita los widgets (acciones, casillas) de las celdas de una tabla."""
+        for fila in range(tabla.rowCount()):
+            for col in range(tabla.columnCount()):
+                celda = tabla.cellWidget(fila, col)
+                if celda is not None:
+                    celda.setEnabled(not bloqueado)
+
+    def _aplicar_modo_solo_lectura(self):
+        """Habilita o bloquea formularios, acciones y aviso según período y rol; la navegación y el PDF no se tocan."""
+        if not getattr(self, '_solo_lectura_listo', False):
+            return
+        bloqueado = self._periodo_solo_lectura()
+        if bloqueado:
+            if getattr(self, 'edit_row_cap_idx', None) is not None:
+                self._cancelar_edicion_cap()
+            if getattr(self, 'edit_row_act_idx', None) is not None:
+                self._cancelar_edicion_act()
+            if getattr(self, 'edit_row_cv_idx', None) is not None:
+                self._cancelar_edicion_cv()
+        for widget in (self.form_box_cap, self.form_box_act, self.form_box_cv, self.btn_add_srv,
+                       self.group_firmas, self.group_obs):
+            widget.setEnabled(not bloqueado)
+        self.lbl_solo_lectura.setVisible(bloqueado)
+        for tabla in (self.table_cap, self.table_act, self.table_cv, self.table_srv):
+            self._bloquear_celdas(tabla, bloqueado)
+        self.table_srv.setEditTriggers(
+            QAbstractItemView.NoEditTriggers if bloqueado else QAbstractItemView.DoubleClicked
+            | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
 
     def _col_cap(self, clave: str) -> Optional[int]:
         """Índice de columna de la tabla de capacitaciones para `clave` (None si no existe en este período)."""
@@ -2309,7 +2398,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_cap.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_cap.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "tema": (QHeaderView.Stretch, None), "imparte": (QHeaderView.ResizeToContents, None),
             "participantes": (QHeaderView.Fixed, 110), "horas": (QHeaderView.Fixed, 75),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
@@ -2404,10 +2493,11 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self.tira_actividades)
 
         self.form_box_act = QGroupBox("➕ Agregar Nueva Actividad Especial")
+        self.form_box_act.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         form_layout = QHBoxLayout(self.form_box_act)
 
         self.combo_act_mes = QComboBox()
-        self.combo_act_mes.setFixedWidth(95)
+        self.combo_act_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_act_categoria = QComboBox()
         self.combo_act_categoria.setMinimumWidth(160)
@@ -2532,7 +2622,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_act.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_act.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "actividad": (QHeaderView.Stretch, None), "responsable": (QHeaderView.ResizeToContents, None),
             "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, 130),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
@@ -2599,10 +2689,11 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self.tira_cursos_virtuales)
 
         self.form_box_cv = QGroupBox("➕ Agregar Curso Virtual")
+        self.form_box_cv.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         form_layout = QHBoxLayout(self.form_box_cv)
 
         self.combo_cv_mes = QComboBox()
-        self.combo_cv_mes.setFixedWidth(95)
+        self.combo_cv_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_cv_categoria = QComboBox()
         self.combo_cv_categoria.addItem("-- Seleccionar Categoría --")
@@ -2665,7 +2756,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.table_cv.setHorizontalHeaderLabels([titulo for _, titulo in columnas])
         header = self.table_cv.horizontalHeader()
         modos = {
-            "mes": (QHeaderView.Fixed, 95), "categoria": (QHeaderView.ResizeToContents, None),
+            "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "curso": (QHeaderView.Stretch, None), "plataforma": (QHeaderView.ResizeToContents, None),
             "participante": (QHeaderView.ResizeToContents, None), "horas": (QHeaderView.Fixed, 80),
             "puntos": (QHeaderView.Fixed, 105), "accion": (QHeaderView.Fixed, 125),
@@ -2803,6 +2894,7 @@ class InformeCuatrimestralWidget(QWidget):
             btn_layout.addWidget(btn_edit)
             btn_layout.addWidget(btn_del)
             self.table_cv.setCellWidget(row, col["accion"], btn_container)
+        self._bloquear_celdas(self.table_cv, self._periodo_solo_lectura())
         self._refrescar_tira("virtuales")
 
     def obtener_cursos_virtuales_de_tabla(self) -> List[Dict[str, Any]]:
@@ -2816,6 +2908,8 @@ class InformeCuatrimestralWidget(QWidget):
         return cursos
 
     def agregar_curso_virtual(self):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
         mes = self.combo_cv_mes.currentText() if self.combo_cv_mes.currentIndex() >= 0 else None
@@ -2847,6 +2941,8 @@ class InformeCuatrimestralWidget(QWidget):
         self.auto_sync_guardar_local_y_cloud()
 
     def _on_table_cv_double_clicked(self, index):
+        if self._rechazar_si_solo_lectura():
+            return
         row = index.row()
         cursos = self.obtener_cursos_virtuales_de_tabla()
         if not 0 <= row < len(cursos):
@@ -2876,6 +2972,8 @@ class InformeCuatrimestralWidget(QWidget):
         self._restablecer_formulario_cv()
 
     def eliminar_curso_virtual(self, row_idx: int):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
         cursos = self.obtener_cursos_virtuales_de_tabla()
@@ -3151,7 +3249,8 @@ class InformeCuatrimestralWidget(QWidget):
         for g in [getattr(self, 'group_pcs', None), getattr(self, 'group_firmas', None), 
                   getattr(self, 'group_obs', None), getattr(self, 'group_rend', None),
                   getattr(self, 'group_visitas_mes', None),
-                  getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None)]:
+                  getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None),
+                  getattr(self, 'form_box_cv', None)]:
             if g: g.setStyleSheet(group_style)
 
         # 5. Form Field Labels
@@ -3445,6 +3544,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.actualizar_combo_meses()
         self.actualizar_encabezado_titulo()
         self.cargar_informe_actual()
+        self._aplicar_modo_solo_lectura()
         self._actualizar_tiras()
         if hasattr(self, 'tab_infoplazas') and self.tab_infoplazas:
             self.tab_infoplazas._on_periodo_changed()
@@ -3577,7 +3677,10 @@ class InformeCuatrimestralWidget(QWidget):
 
         # 1. BLOQUEAR ABSOLUTAMENTE CUALQUIER PUSH A SUPABASE MIENTRAS DURE LA DESCARGA/CONMUTACIÓN
         self._is_pulling_from_cloud = True
-        self.debounce_sync_timer.stop()
+        # Una edición aún no enviada se sube ahora a SU período antes de cambiar de informe
+        if self.debounce_sync_timer.isActive():
+            self.debounce_sync_timer.stop()
+            self._ejecutar_sincronizacion_background()
         self._limpiar_interfaz_completa()
 
         try:
@@ -3947,6 +4050,7 @@ class InformeCuatrimestralWidget(QWidget):
         finally:
             self.table_cap.blockSignals(False)
             self._updating_table_cap = False
+        self._bloquear_celdas(self.table_cap, self._periodo_solo_lectura())
         self._refrescar_tira("capacitaciones")
 
     def _on_table_cap_item_changed(self, item: QTableWidgetItem):
@@ -4016,6 +4120,8 @@ class InformeCuatrimestralWidget(QWidget):
         return False
 
     def agregar_capacitacion(self):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
 
@@ -4094,6 +4200,8 @@ class InformeCuatrimestralWidget(QWidget):
         self.auto_sync_guardar_local_y_cloud()
 
     def _on_table_cap_double_clicked(self, index):
+        if self._rechazar_si_solo_lectura():
+            return
         row = index.row()
         caps = self.obtener_capacitaciones_de_tabla()
         if 0 <= row < len(caps):
@@ -4210,6 +4318,8 @@ class InformeCuatrimestralWidget(QWidget):
 
 
     def eliminar_capacitacion(self, row_idx: int):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
 
@@ -4418,8 +4528,11 @@ class InformeCuatrimestralWidget(QWidget):
         finally:
             self.table_srv.blockSignals(False)
             self._updating_table_srv = False
+        self._bloquear_celdas(self.table_srv, self._periodo_solo_lectura())
 
     def _on_table_srv_double_clicked(self, index):
+        if self._rechazar_si_solo_lectura():
+            return
         row = index.row()
         col = index.column() if hasattr(index, 'column') else 2
         srvs = self.obtener_servicios_de_tabla()
@@ -4473,6 +4586,8 @@ class InformeCuatrimestralWidget(QWidget):
             self._updating_table_srv = False
 
     def eliminar_servicio(self, row_idx: int):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
         srvs = self.obtener_servicios_de_tabla()
@@ -4484,6 +4599,8 @@ class InformeCuatrimestralWidget(QWidget):
                 self.auto_sync_guardar_local_y_cloud()
 
     def agregar_servicio_personalizado(self):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
         def norm_str(s: str) -> str:
@@ -4679,6 +4796,7 @@ class InformeCuatrimestralWidget(QWidget):
         finally:
             self.table_act.blockSignals(False)
             self._updating_table_act = False
+        self._bloquear_celdas(self.table_act, self._periodo_solo_lectura())
         self._refrescar_tira("actividades")
 
     def _on_table_act_item_changed(self, item: QTableWidgetItem):
@@ -4704,6 +4822,8 @@ class InformeCuatrimestralWidget(QWidget):
             self._updating_table_act = False
 
     def agregar_actividad(self):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
 
@@ -4771,6 +4891,8 @@ class InformeCuatrimestralWidget(QWidget):
         self.auto_sync_guardar_local_y_cloud()
 
     def _on_table_act_double_clicked(self, index):
+        if self._rechazar_si_solo_lectura():
+            return
         row = index.row()
         acts = self.obtener_actividades_de_tabla()
         if 0 <= row < len(acts):
@@ -4851,6 +4973,8 @@ class InformeCuatrimestralWidget(QWidget):
         self._restablecer_formulario_act()
 
     def eliminar_actividad(self, row_idx: int):
+        if self._rechazar_si_solo_lectura():
+            return
         if self._verificar_descarga_en_curso():
             return
         acts = self.obtener_actividades_de_tabla()
@@ -5247,6 +5371,10 @@ class InformeCuatrimestralWidget(QWidget):
         if getattr(self, '_is_pulling_from_cloud', False):
             return
 
+        # S10: informe anterior a septiembre 2026 sin ser administrador: no se guarda ni se envía nada
+        if self._periodo_solo_lectura():
+            return
+
         # 🧪 MODO DE PRUEBA: bloquear todo guardado (local y cloud)
         if getattr(self, 'chk_modo_prueba', None) and self.chk_modo_prueba.isChecked():
             return
@@ -5271,6 +5399,8 @@ class InformeCuatrimestralWidget(QWidget):
 
         # 2. Programar la sincronización cloud en segundo plano
         self._pending_sync_payload = (hdr, caps, srvs, acts, cvs)
+        # Destino fijado al guardar: el envío diferido no depende del período o rol posteriores
+        self._pending_sync_destino = (self.infoplaza_id, self.current_anio, self.current_cuatrimestre)
         self.debounce_sync_timer.stop()
         self.debounce_sync_timer.setInterval(200 if silent else 0)
         self.debounce_sync_timer.start()
@@ -5280,16 +5410,22 @@ class InformeCuatrimestralWidget(QWidget):
         if not hasattr(self, '_pending_sync_payload') or not self._pending_sync_payload:
             return
 
+        # S10 ya se aplicó al guardar (auto_sync_guardar_local_y_cloud): solo hay carga pendiente
+        # si el informe era editable en ese momento, así que se envía al período donde se editó.
         hdr, caps, srvs, acts, cvs = self._pending_sync_payload
+        infoplaza_id, anio, cuatrimestre = getattr(self, '_pending_sync_destino', None) or (
+            self.infoplaza_id, self.current_anio, self.current_cuatrimestre)
+        self._pending_sync_payload = None
+        self._pending_sync_destino = None
 
         # Reutilizar o lanzar hilo secundario sin congelar UI
         if hasattr(self, 'sync_thread') and self.sync_thread and self.sync_thread.isRunning():
             self.sync_thread.wait(100)
 
         self.sync_thread = InformeCuatrimestralSyncThread(
-            infoplaza_id=self.infoplaza_id,
-            anio=self.current_anio,
-            cuatrimestre=self.current_cuatrimestre,
+            infoplaza_id=infoplaza_id,
+            anio=anio,
+            cuatrimestre=cuatrimestre,
             header_data=hdr,
             caps=caps,
             srvs=srvs,

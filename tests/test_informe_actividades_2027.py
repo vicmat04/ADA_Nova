@@ -235,6 +235,7 @@ class PestanaActividadesTest(unittest.TestCase):
 
     def test_periodo_anterior_agrega_sin_campos_nuevos_ni_minimo(self):
         self.ir_a_periodo(2026, 2)
+        self.w.actualizar_modo_facilitador(True)  # S10: solo el administrador edita informes anteriores a sept. 2026
         w = self.w
         w.infoplaza_id = "7"
         w.combo_act_categoria.setCurrentIndex(w.combo_act_categoria.findText(CAT_ANTIGUA))
@@ -249,6 +250,7 @@ class PestanaActividadesTest(unittest.TestCase):
 
     def test_periodo_anterior_editar_conserva_campos_nuevos_del_registro(self):
         self.ir_a_periodo(2026, 2)
+        self.w.actualizar_modo_facilitador(True)  # S10: solo el administrador edita informes anteriores a sept. 2026
         w = self.w
         w.infoplaza_id = "7"
         w.render_actividades_tabla([self.registro(categoria=CAT_ANTIGUA, mes="Junio")])
