@@ -18,6 +18,8 @@ from datetime import datetime
 import threading
 from typing import List, Dict, Any, Optional, Tuple
 
+import metas2027_reglas
+
 class DatabaseManager:
     """
     Gestor Singleton para la base de datos SQLite.
@@ -214,6 +216,24 @@ class DatabaseManager:
                 updated_at TEXT,
                 PRIMARY KEY (infoplaza_numero, anio, cuatrimestre)
             );
+            """,
+
+            # 12. Informe Cursos Virtuales (SQLite Local) - Metas 2027 Etapa 1
+            """
+            CREATE TABLE IF NOT EXISTS informe_cursos_virtuales (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                infoplaza_id TEXT NOT NULL,
+                anio INTEGER NOT NULL,
+                cuatrimestre INTEGER NOT NULL,
+                mes TEXT NOT NULL,
+                categoria TEXT,
+                curso TEXT NOT NULL,
+                plataforma TEXT,
+                horas REAL DEFAULT 0,
+                participante TEXT,
+                observaciones TEXT,
+                orden INTEGER DEFAULT 0
+            );
             """
         ]
         
@@ -229,7 +249,9 @@ class DatabaseManager:
         self._migrar_id_access()
         self._migrar_useraccount_sex()
         self._migrar_informe_cuatrimestral_categorias()
+        self._migrar_metas2027_etapa1()
         self._sembrar_catalogo_categorias_inicial()
+        self._sembrar_categorias_oficiales_2027()
 
 
     def get_informe_cuatrimestral_local(self, infoplaza_id: str, anio: int, cuatrimestre: int) -> Dict[str, Any]:
@@ -258,11 +280,18 @@ class DatabaseManager:
         )
         otras_actividades = [dict(r) for r in act_rows]
 
+        cv_rows = self.execute_query(
+            "SELECT * FROM informe_cursos_virtuales WHERE infoplaza_id = ? AND anio = ? AND cuatrimestre = ? ORDER BY orden ASC",
+            (str(infoplaza_id), int(anio), int(cuatrimestre))
+        )
+        cursos_virtuales = [dict(r) for r in cv_rows]
+
         return {
             "header": header,
             "capacitaciones": capacitaciones,
             "servicios": servicios,
-            "otras_actividades": otras_actividades
+            "otras_actividades": otras_actividades,
+            "cursos_virtuales": cursos_virtuales
         }
 
     def save_informe_cuatrimestral_local(
@@ -273,9 +302,15 @@ class DatabaseManager:
         header_data: Dict[str, Any],
         capacitaciones: List[Dict[str, Any]],
         servicios: List[Dict[str, Any]],
-        otras_actividades: List[Dict[str, Any]]
+        otras_actividades: List[Dict[str, Any]],
+        cursos_virtuales: Optional[List[Dict[str, Any]]] = None
     ) -> bool:
-        """Guarda localmente en SQLite el informe cuatrimestral completo."""
+        """Guarda localmente en SQLite el informe cuatrimestral completo.
+
+        `cursos_virtuales=None` (llamadores anteriores a Metas 2027) deja intactos los
+        cursos virtuales ya guardados del período; una lista (incluso vacía) los reemplaza.
+        Los campos nuevos ausentes en un registro se guardan como NULL.
+        """
         conn = self.get_connection()
         try:
             timestamp = datetime.now().isoformat()
@@ -308,13 +343,14 @@ class DatabaseManager:
             conn.execute("DELETE FROM informe_capacitaciones WHERE infoplaza_id = ? AND anio = ? AND cuatrimestre = ?", (str(infoplaza_id), int(anio), int(cuatrimestre)))
             for idx, cap in enumerate(capacitaciones, start=1):
                 conn.execute("""
-                    INSERT INTO informe_capacitaciones (infoplaza_id, anio, cuatrimestre, mes, categoria, tema, participantes, horas, observaciones, orden)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO informe_capacitaciones (infoplaza_id, anio, cuatrimestre, mes, categoria, tema, participantes, horas, observaciones, orden, imparte)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     str(infoplaza_id), int(anio), int(cuatrimestre),
                     cap.get('mes', ''), cap.get('categoria', ''), cap.get('tema', ''),
                     int(cap.get('participantes', 0)), float(cap.get('horas', 0)),
-                    cap.get('observaciones', ''), idx
+                    cap.get('observaciones', ''), idx,
+                    self._texto_opcional(cap.get('imparte'))
                 ))
 
             # 3. Servicios
@@ -335,13 +371,32 @@ class DatabaseManager:
             conn.execute("DELETE FROM informe_otras_actividades WHERE infoplaza_id = ? AND anio = ? AND cuatrimestre = ?", (str(infoplaza_id), int(anio), int(cuatrimestre)))
             for idx, act in enumerate(otras_actividades, start=1):
                 conn.execute("""
-                    INSERT INTO informe_otras_actividades (infoplaza_id, anio, cuatrimestre, categoria, actividad, participantes, observaciones, orden)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO informe_otras_actividades (infoplaza_id, anio, cuatrimestre, categoria, actividad, participantes, observaciones, orden, mes, horas, responsable)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     str(infoplaza_id), int(anio), int(cuatrimestre),
                     act.get('categoria', ''), act.get('actividad', ''),
-                    int(act.get('participantes', 0)), act.get('observaciones', ''), idx
+                    int(act.get('participantes', 0)), act.get('observaciones', ''), idx,
+                    self._texto_opcional(act.get('mes')),
+                    self._horas_opcional(act.get('horas')),
+                    self._texto_opcional(act.get('responsable'))
                 ))
+
+            # 5. Cursos Virtuales (None = no tocar los ya guardados)
+            if cursos_virtuales is not None:
+                conn.execute("DELETE FROM informe_cursos_virtuales WHERE infoplaza_id = ? AND anio = ? AND cuatrimestre = ?", (str(infoplaza_id), int(anio), int(cuatrimestre)))
+                for idx, cv in enumerate(cursos_virtuales, start=1):
+                    conn.execute("""
+                        INSERT INTO informe_cursos_virtuales (infoplaza_id, anio, cuatrimestre, mes, categoria, curso, plataforma, horas, participante, observaciones, orden)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        str(infoplaza_id), int(anio), int(cuatrimestre),
+                        cv.get('mes', ''), cv.get('categoria', ''), cv.get('curso', ''),
+                        self._texto_opcional(cv.get('plataforma')),
+                        float(cv.get('horas') or 0),
+                        self._texto_opcional(cv.get('participante')),
+                        cv.get('observaciones', ''), idx
+                    ))
 
             conn.commit()
             return True
@@ -349,6 +404,72 @@ class DatabaseManager:
             print(f"[DB_LOCAL] Error guardando informe cuatrimestral: {e}")
             conn.rollback()
             return False
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _texto_opcional(valor: Any) -> Optional[str]:
+        """Campos nuevos (Metas 2027): ausente o vacío -> None (NULL); si no, el texto tal cual."""
+        if valor is None:
+            return None
+        texto = str(valor).strip()
+        return texto or None
+
+    @staticmethod
+    def _horas_opcional(valor: Any) -> Optional[float]:
+        """Horas nuevas (Metas 2027): ausente o vacío -> None (NULL); si no, float."""
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return None
+        return float(valor)
+
+    def _migrar_metas2027_etapa1(self):
+        """Columnas nuevas de Metas 2027 Etapa 1 (equivalente local de migrations/2026-12-09_metas2027_etapa1.sql)."""
+        nuevas = {
+            'informe_capacitaciones': [('imparte', 'TEXT')],
+            'informe_otras_actividades': [('mes', 'TEXT'), ('horas', 'REAL'), ('responsable', 'TEXT')],
+            'catalogo_categorias': [('vigente_desde', 'TEXT')],
+        }
+        conn = self.get_connection()
+        try:
+            for tabla, columnas in nuevas.items():
+                cursor = conn.execute(f"PRAGMA table_info({tabla})")
+                existentes = [row['name'] for row in cursor.fetchall()]
+                for nombre, tipo in columnas:
+                    if nombre not in existentes:
+                        print(f"[DB_LOCAL] Migrando: Añadiendo columna {nombre} a {tabla}...")
+                        conn.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}")
+            conn.commit()
+        except Exception as e:
+            print(f"[DB_LOCAL] Error en migración Metas 2027: {e}")
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def _sembrar_categorias_oficiales_2027(self):
+        """Garantiza las 22 categorías oficiales 2027 con vigente_desde='2026-09' (idempotente)."""
+        oficiales = (
+            [('CAPACITACION', n) for n in metas2027_reglas.CATEGORIAS_CAPACITACION]
+            + [('ACTIVIDAD', n) for n in metas2027_reglas.CATEGORIAS_ACTIVIDAD]
+        )
+        orden_por_tipo: Dict[str, int] = {}
+        filas = []
+        for tipo, nombre in oficiales:
+            orden_por_tipo[tipo] = orden_por_tipo.get(tipo, 0) + 1
+            filas.append((tipo, nombre, orden_por_tipo[tipo]))
+        conn = self.get_connection()
+        try:
+            conn.executemany(
+                "INSERT OR IGNORE INTO catalogo_categorias (tipo, nombre, activo, orden) VALUES (?, ?, 1, ?)",
+                filas
+            )
+            conn.executemany(
+                "UPDATE catalogo_categorias SET vigente_desde = '2026-09' WHERE tipo = ? AND nombre = ?",
+                [(t, n) for t, n, _ in filas]
+            )
+            conn.commit()
+        except Exception as e:
+            print(f"[DB_LOCAL] Error sembrando categorías oficiales 2027: {e}")
+            conn.rollback()
         finally:
             conn.close()
 
@@ -442,14 +563,27 @@ class DatabaseManager:
                 orden    = int(cat.get('orden', 0))
                 tipos_afectados.add(tipo)
 
-                conn.execute("""
-                    INSERT INTO catalogo_categorias (tipo, nombre, descripcion, activo, orden)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(tipo, nombre) DO UPDATE SET
-                        descripcion = excluded.descripcion,
-                        activo      = excluded.activo,
-                        orden       = excluded.orden
-                """, (tipo, nombre, desc, activo, orden))
+                if 'vigente_desde' in cat:
+                    # Con la clave presente (p. ej. catálogo de Supabase ya migrado) manda su valor, NULL incluido.
+                    conn.execute("""
+                        INSERT INTO catalogo_categorias (tipo, nombre, descripcion, activo, orden, vigente_desde)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(tipo, nombre) DO UPDATE SET
+                            descripcion   = excluded.descripcion,
+                            activo        = excluded.activo,
+                            orden         = excluded.orden,
+                            vigente_desde = excluded.vigente_desde
+                    """, (tipo, nombre, desc, activo, orden, cat.get('vigente_desde') or None))
+                else:
+                    # Sin la clave (nube sin migrar) no se pisa la vigencia local.
+                    conn.execute("""
+                        INSERT INTO catalogo_categorias (tipo, nombre, descripcion, activo, orden)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(tipo, nombre) DO UPDATE SET
+                            descripcion = excluded.descripcion,
+                            activo      = excluded.activo,
+                            orden       = excluded.orden
+                    """, (tipo, nombre, desc, activo, orden))
 
             conn.commit()
             conn.close()
@@ -696,6 +830,7 @@ class DatabaseManager:
             conn.execute("DELETE FROM informe_capacitaciones")
             conn.execute("DELETE FROM informe_servicios")
             conn.execute("DELETE FROM informe_otras_actividades")
+            conn.execute("DELETE FROM informe_cursos_virtuales")
             
             # 3. Borrar AMBOS estados de sync para forzar escaneo completo desde cero
             # CRÍTICO: Borrar también last_access_sync_id, si no se deja el puntero
