@@ -1,0 +1,410 @@
+"""Metas 2027 Etapa 1 (T6): tira de resumen por mes del Informe Cuatrimestral (S7).
+
+Sin red ni base real: `database_manager` se importa con APPDATA temporal, las
+credenciales de Supabase no se leen y `db` / `supabase_manager` del módulo se
+reemplazan por mocks. La parte con widgets corre con QT_QPA_PLATFORM=offscreen.
+"""
+import builtins
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+_APPDATA_TMP = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+
+
+def _importar_modulo_informe():
+    """Importa el módulo sin tocar la BD real ni leer supabase_credentials.json."""
+    previo = os.environ.get("APPDATA")
+    os.environ["APPDATA"] = _APPDATA_TMP.name
+    abrir_real = builtins.open
+
+    def abrir_sin_credenciales(file, *args, **kwargs):
+        if str(file).endswith("supabase_credentials.json"):
+            raise FileNotFoundError(file)
+        return abrir_real(file, *args, **kwargs)
+
+    try:
+        with patch.object(builtins, "open", abrir_sin_credenciales):
+            import informe_cuatrimestral_module as modulo
+    finally:
+        if previo is None:
+            os.environ.pop("APPDATA", None)
+        else:
+            os.environ["APPDATA"] = previo
+    return modulo
+
+
+informe = _importar_modulo_informe()
+
+from PyQt5.QtCore import Qt  # noqa: E402
+from PyQt5.QtWidgets import QApplication  # noqa: E402
+
+import metas2027_reglas as reglas  # noqa: E402
+
+CAT_TEC = reglas.CATEGORIAS_CAPACITACION[0]
+CAT_OTRA = reglas.CATEGORIAS_CAPACITACION[5]
+CAT_ACT = reglas.CATEGORIAS_ACTIVIDAD[0]
+HOY_DIC_2026 = date(2026, 12, 10)
+HOY_MAR_2027 = date(2027, 3, 5)
+
+
+def cap(mes, horas=2, imparte="Dinamizador", categoria=CAT_TEC, tema="Taller"):
+    return {"mes": mes, "categoria": categoria, "tema": tema, "participantes": 5, "horas": horas,
+            "observaciones": "", "imparte": imparte}
+
+
+def act(mes, horas=2, responsable="Dinamizador"):
+    return {"mes": mes, "categoria": CAT_ACT, "actividad": "Feria", "participantes": 5, "horas": horas,
+            "observaciones": "", "responsable": responsable}
+
+
+def cv(mes, horas=12, participante="Dinamizador", categoria=CAT_TEC):
+    return {"mes": mes, "categoria": categoria, "curso": "Excel", "plataforma": "PruébaT",
+            "horas": horas, "participante": participante, "observaciones": ""}
+
+
+CATALOGO = (
+    [{"tipo": "CAPACITACION", "nombre": n, "descripcion": "", "activo": True,
+      "orden": i, "vigente_desde": "2026-09"}
+     for i, n in enumerate(reglas.CATEGORIAS_CAPACITACION)]
+    + [{"tipo": "ACTIVIDAD", "nombre": n, "descripcion": "", "activo": True,
+        "orden": i, "vigente_desde": "2026-09"}
+       for i, n in enumerate(reglas.CATEGORIAS_ACTIVIDAD)]
+)
+
+
+class TiraMesesBase(unittest.TestCase):
+    hoy = HOY_DIC_2026
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        catalogo = [dict(c) for c in CATALOGO]
+        self.db = MagicMock()
+        self.db.get_catalogo_categorias_local.side_effect = (
+            lambda tipo=None: [dict(c) for c in catalogo if tipo is None or c["tipo"] == tipo])
+        self.db.get_informe_cuatrimestral_local.return_value = {}
+        self.db.execute_query.return_value = []
+        self.supabase = MagicMock()
+        self.supabase.get_infoplaza.return_value = (None, "sin red")
+        self.nube = {}          # (anio, cuatrimestre) -> contenido del informe, Exception o (None, error)
+        self.consultas = []     # (infoplaza_numero, anio, cuatrimestre) pedidas a Supabase
+
+        def pull(infoplaza_numero, anio, cuatrimestre):
+            self.consultas.append((infoplaza_numero, anio, cuatrimestre))
+            res = self.nube.get((anio, cuatrimestre), {})
+            if isinstance(res, Exception):
+                raise res
+            if isinstance(res, tuple):
+                return res
+            return {"header": None, "capacitaciones": [], "servicios": [], "otras_actividades": [],
+                    "cursos_virtuales": [], **res}, None
+        self.supabase.pull_informe_full.side_effect = pull
+        patches = [
+            patch.object(informe, "db", self.db),
+            patch.object(informe, "supabase_manager", self.supabase),
+            patch.object(informe, "auto_determinar_cuatrimestre", lambda: (2026, 3)),
+            patch.object(informe, "hoy_actual", lambda: self.hoy),
+            patch.object(informe.QMessageBox, "warning", MagicMock()),
+            patch.object(informe.QMessageBox, "information", MagicMock()),
+            # el hilo de consulta corre en el momento y en el mismo hilo: el test es determinista
+            patch.object(informe.InformeCuatrimestralTiraMesesThread, "start", lambda hilo: hilo.run()),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.w = informe.InformeCuatrimestralWidget()
+        self.addCleanup(self.w.deleteLater)
+        self.w.spin_anio.setRange(2020, 2035)
+
+    def ir_a_periodo(self, anio, cuat):
+        """Cambia de período con una sola carga (sin pasar por períodos intermedios)."""
+        w = self.w
+        w.spin_anio.blockSignals(True)
+        w.combo_cuat.blockSignals(True)
+        w.spin_anio.setValue(anio)
+        w.combo_cuat.setCurrentIndex(cuat - 1)
+        w.spin_anio.blockSignals(False)
+        w.combo_cuat.blockSignals(False)
+        w.on_periodo_changed()
+        self.assertEqual((w.current_anio, w.current_cuatrimestre), (anio, cuat))
+
+    def cargar(self, anio, cuat, caps=(), acts=(), cvs=()):
+        """Abre un período con datos locales, como al cargar el informe de una Infoplaza."""
+        self.w.infoplaza_id = "7"
+        self.db.get_informe_cuatrimestral_local.return_value = {
+            "header": None, "capacitaciones": [dict(c) for c in caps], "servicios": [],
+            "otras_actividades": [dict(a) for a in acts], "cursos_virtuales": [dict(c) for c in cvs]}
+        self.ir_a_periodo(anio, cuat)
+
+    def textos(self, tira):
+        return [(c.lbl_mes.text(), c.lbl_puntos.text(), c.lbl_pct.text()) for c in tira.tarjetas()]
+
+
+class TiraMesesCapacitacionesTest(TiraMesesBase):
+    def test_hay_una_tira_por_pestana_encima_del_formulario(self):
+        w = self.w
+        for tira, tab, form in [(w.tira_capacitaciones, w.tab_capacitaciones, w.form_box_cap),
+                                (w.tira_actividades, w.tab_actividades, w.form_box_act),
+                                (w.tira_cursos_virtuales, w.tab_cursos_virtuales, w.form_box_cv)]:
+            lay = tab.layout()
+            self.assertGreaterEqual(lay.indexOf(tira), 0)
+            self.assertLess(lay.indexOf(tira), lay.indexOf(form))
+
+    def test_meses_desde_septiembre_2026_hasta_el_mes_actual(self):
+        self.cargar(2026, 3)
+        meses = ["Septiembre", "Octubre", "Noviembre", "Diciembre"]
+        self.assertEqual([t[0] for t in self.textos(self.w.tira_capacitaciones)], meses)
+        self.assertEqual([t[0] for t in self.textos(self.w.tira_actividades)], meses)
+        self.assertEqual([t[0] for t in self.textos(self.w.tira_cursos_virtuales)], meses)
+
+    def test_mes_vacio_muestra_guion_y_sin_registros(self):
+        self.cargar(2026, 3)
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[0], ("Septiembre", "—", "sin registros"))
+
+    def test_exactamente_15_puntos_son_15_de_30_y_17_5_de_35(self):
+        # 10 (3 + 3 + 4) + 5 (2 + 1 + 2)
+        regs = [cap("Octubre", horas=5), cap("octubre", horas=1, categoria=CAT_OTRA, imparte="Institución aliada")]
+        self.assertEqual(sum(informe.puntos_meta_capacitacion(c)[0] for c in regs), 15)
+        self.cargar(2026, 3, caps=regs)
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[1],
+                         ("Octubre", "15 / 30 pts", "17.5 % de 35 %"))
+
+    def test_pasar_la_meta_queda_en_el_tope(self):
+        self.cargar(2026, 3, caps=[cap("Noviembre", horas=5)] * 5)  # 10 pts cada una = 50
+        tira = self.w.tira_capacitaciones
+        self.assertEqual(self.textos(tira)[2], ("Noviembre", "50 / 30 pts", "35.0 % de 35 %"))
+        barra = tira.tarjetas()[2].barra
+        self.assertEqual(barra.value(), barra.maximum())
+
+    def test_registros_sin_mes_no_cuentan(self):
+        self.cargar(2026, 3, caps=[cap("Octubre", horas=5), cap("", horas=5), cap(None, horas=5)])
+        textos = self.textos(self.w.tira_capacitaciones)
+        self.assertEqual(textos[1][1], "10 / 30 pts")
+        self.assertEqual([t[2] for t in textos if t[0] != "Octubre"], ["sin registros"] * 3)
+
+    def test_mes_actual_con_chip_y_borde_resaltado(self):
+        self.cargar(2026, 3)
+        tarjetas = self.w.tira_capacitaciones.tarjetas()
+        self.assertEqual([c.chip_actual.isHidden() for c in tarjetas], [True, True, True, False])
+        self.assertEqual(tarjetas[3].chip_actual.text(), "mes actual")
+        self.assertIn("#0ea5e9", tarjetas[3].styleSheet())
+        self.assertNotIn("#0ea5e9", tarjetas[0].styleSheet())
+
+    def test_tema_oscuro_y_claro_cambian_los_colores(self):
+        self.cargar(2026, 3)
+        self.w.update_theme(True)
+        oscuro = self.w.tira_capacitaciones.tarjetas()[0].styleSheet()
+        self.w.update_theme(False)
+        claro = self.w.tira_capacitaciones.tarjetas()[0].styleSheet()
+        self.assertNotEqual(oscuro, claro)
+        self.w.update_theme(True)
+        self.assertEqual(self.w.tira_capacitaciones.tarjetas()[0].styleSheet(), oscuro)
+
+    def test_oculta_antes_de_septiembre_2026_y_vuelve_a_aparecer(self):
+        self.cargar(2026, 2)
+        tiras = (self.w.tira_capacitaciones, self.w.tira_actividades, self.w.tira_cursos_virtuales)
+        self.assertTrue(all(t.isHidden() for t in tiras))
+        self.assertEqual(self.consultas, [])
+        self.cargar(2026, 3)
+        self.assertFalse(any(t.isHidden() for t in tiras))
+
+    def test_actualiza_al_agregar_editar_y_eliminar(self):
+        self.cargar(2026, 3)
+        w = self.w
+        w.combo_cap_mes.setCurrentIndex(w.combo_cap_mes.findText("Octubre"))
+        w.combo_cap_categoria.setCurrentIndex(w.combo_cap_categoria.findText(CAT_TEC))
+        w.combo_cap_tema.setText("Excel")
+        w.spin_cap_horas.setValue(2)
+        w.combo_cap_imparte.setCurrentIndex(1)  # Dinamizador: 3 + 2 + 4 = 9
+        w.agregar_capacitacion()
+        self.assertEqual(w.table_cap.rowCount(), 1)
+        self.assertEqual(self.textos(w.tira_capacitaciones)[1], ("Octubre", "9 / 30 pts", "10.5 % de 35 %"))
+        # editar: pasa a 3 h -> 3 + 3 + 4 = 10
+        w._on_table_cap_double_clicked(w.table_cap.model().index(0, w._cap_cols["tema"]))
+        w.spin_cap_horas.setValue(3)
+        w.agregar_capacitacion()
+        self.assertEqual(w.table_cap.rowCount(), 1)
+        self.assertEqual(self.textos(w.tira_capacitaciones)[1][1], "10 / 30 pts")
+        # eliminar
+        with patch.object(w, "_confirmar_eliminacion", return_value=True):
+            w.eliminar_capacitacion(0)
+        self.assertEqual(self.textos(w.tira_capacitaciones)[1], ("Octubre", "—", "sin registros"))
+
+    def test_no_consulta_la_nube_por_cada_cambio(self):
+        self.cargar(2026, 3)
+        self.w.render_capacitaciones_tabla([cap("Octubre")])
+        self.w.render_actividades_tabla([act("Octubre")])
+        self.assertEqual(self.consultas, [])
+
+
+class TiraMesesActividadesYVirtualesTest(TiraMesesBase):
+    def test_actividades_meta_10_valor_15(self):
+        self.cargar(2026, 3, acts=[act("Noviembre", horas=2)])  # 2 + 2 + 3 = 7
+        self.assertEqual(self.textos(self.w.tira_actividades)[2], ("Noviembre", "7 / 10 pts", "10.5 % de 15 %"))
+        self.assertEqual(self.textos(self.w.tira_actividades)[0], ("Septiembre", "—", "sin registros"))
+
+    def test_actividades_actualiza_al_agregar(self):
+        self.cargar(2026, 3)
+        w = self.w
+        w.combo_act_categoria.setCurrentIndex(w.combo_act_categoria.findText(CAT_ACT))
+        w.txt_act_nombre.setText("feria")
+        w.combo_act_mes.setCurrentIndex(w.combo_act_mes.findText("Diciembre"))
+        w.combo_act_responsable.setCurrentIndex(2)  # Institución aliada
+        w.spin_act_horas.setValue(3)  # 2 + 3 + 2 = 7
+        w.agregar_actividad()
+        self.assertEqual(w.table_act.rowCount(), 1)
+        self.assertEqual(self.textos(w.tira_actividades)[3], ("Diciembre", "7 / 10 pts", "10.5 % de 15 %"))
+
+    def test_virtuales_meta_40_valor_15(self):
+        # 6 (2 + 2 + 2) + 6 (2 + 3 + 1)
+        self.cargar(2026, 3, cvs=[cv("Octubre"), cv("Octubre", horas=60, participante="Usuario de la Infoplaza")])
+        self.assertEqual(self.textos(self.w.tira_cursos_virtuales)[1], ("Octubre", "12 / 40 pts", "4.5 % de 15 %"))
+
+    def test_virtuales_actualiza_al_agregar(self):
+        self.cargar(2026, 3)
+        w = self.w
+        w.combo_cv_mes.setCurrentIndex(w.combo_cv_mes.findText("Septiembre"))
+        w.combo_cv_categoria.setCurrentIndex(w.combo_cv_categoria.findText(CAT_TEC))
+        w.txt_cv_curso.setText("excel")
+        w.combo_cv_plataforma.setCurrentIndex(1)
+        w.spin_cv_horas.setValue(12)
+        w.combo_cv_participante.setCurrentIndex(2)  # Dinamizador -> 6
+        w.agregar_curso_virtual()
+        self.assertEqual(w.table_cv.rowCount(), 1)
+        self.assertEqual(self.textos(w.tira_cursos_virtuales)[0], ("Septiembre", "6 / 40 pts", "2.3 % de 15 %"))
+
+
+class TiraMesesOtrosCuatrimestresTest(TiraMesesBase):
+    hoy = HOY_MAR_2027
+
+    def test_meses_de_otros_cuatrimestres_vienen_de_la_nube(self):
+        self.nube[(2026, 3)] = {"capacitaciones": [cap("Octubre", horas=5), cap("Diciembre", horas=5)],
+                                "otras_actividades": [act("Noviembre")],
+                                "cursos_virtuales": [cv("Septiembre")]}
+        self.cargar(2027, 1, caps=[cap("Febrero", horas=5)])
+        self.assertEqual(self.consultas, [(7, 2026, 3)])
+        tira = self.w.tira_capacitaciones
+        self.assertEqual([t[0] for t in self.textos(tira)],
+                         ["Septiembre 2026", "Octubre 2026", "Noviembre 2026", "Diciembre 2026",
+                          "Enero 2027", "Febrero 2027", "Marzo 2027"])
+        self.assertEqual(self.textos(tira)[0][1:], ("—", "sin registros"))
+        self.assertEqual(self.textos(tira)[1][1:], ("10 / 30 pts", "11.7 % de 35 %"))
+        self.assertEqual(self.textos(tira)[3][1], "10 / 30 pts")
+        self.assertEqual(self.textos(tira)[5][1], "10 / 30 pts")   # Febrero: tablas locales
+        self.assertEqual(self.textos(self.w.tira_actividades)[2][1], "7 / 10 pts")
+        self.assertEqual(self.textos(self.w.tira_cursos_virtuales)[0][1], "6 / 40 pts")
+
+    def test_un_cuatrimestre_se_consulta_una_vez_y_se_reusa_al_volver(self):
+        self.nube[(2026, 3)] = {"capacitaciones": [cap("Octubre", horas=5)]}
+        self.cargar(2027, 1)
+        self.w.render_capacitaciones_tabla([cap("Enero", horas=5)])
+        self.w.render_actividades_tabla([])
+        self.assertEqual(self.consultas, [(7, 2026, 3)])
+        self.ir_a_periodo(2026, 3)      # ahora 2027-C1 es "otro": usa lo que ya tenía en las tablas
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[4], ("Enero 2027", "10 / 30 pts", "11.7 % de 35 %"))
+        self.ir_a_periodo(2027, 1)
+        self.assertEqual(self.consultas, [(7, 2026, 3)])
+
+    def test_error_de_la_nube_muestra_sin_datos_y_no_rompe(self):
+        self.nube[(2026, 3)] = (None, "sin red")
+        self.cargar(2027, 1, caps=[cap("Enero", horas=5)])
+        textos = self.textos(self.w.tira_capacitaciones)
+        self.assertEqual([t[1:] for t in textos[:4]], [("—", "sin datos")] * 4)
+        self.assertEqual(textos[4][1], "10 / 30 pts")
+
+    def test_excepcion_de_la_nube_muestra_sin_datos_y_no_rompe(self):
+        self.nube[(2026, 3)] = RuntimeError("timeout")
+        self.cargar(2027, 1)
+        textos = self.textos(self.w.tira_actividades)
+        self.assertEqual(textos[0][1:], ("—", "sin datos"))
+        self.assertEqual(textos[4][1:], ("—", "sin registros"))
+
+    def test_mientras_baja_muestra_cargando(self):
+        iniciados = []
+        with patch.object(informe.InformeCuatrimestralTiraMesesThread, "start",
+                          lambda hilo: iniciados.append(hilo)):
+            self.cargar(2027, 1)
+        self.assertEqual(len(iniciados), 1)
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[0][1:], ("—", "cargando…"))
+        self.nube[(2026, 3)] = {"capacitaciones": [cap("Septiembre", horas=5)]}
+        iniciados[0].run()
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[0][1:], ("10 / 30 pts", "11.7 % de 35 %"))
+
+    def test_sin_infoplaza_no_consulta_y_los_otros_meses_dicen_sin_datos(self):
+        self.ir_a_periodo(2027, 1)
+        self.assertEqual(self.consultas, [])
+        self.assertEqual(self.textos(self.w.tira_capacitaciones)[0][1:], ("—", "sin datos"))
+
+    def test_el_hilo_emite_el_resultado_con_el_cuatrimestre_pedido(self):
+        self.nube[(2026, 3)] = {"capacitaciones": [cap("Octubre")]}
+        recibido = []
+        hilo = informe.InformeCuatrimestralTiraMesesThread("7", 2026, 3)
+        hilo.datos_listos.connect(lambda *a: recibido.append(a))
+        hilo.run()
+        self.assertEqual(recibido[0][:3], ("7", 2026, 3))
+        self.assertEqual(recibido[0][3]["capacitaciones"], [cap("Octubre")])
+        self.assertEqual(recibido[0][4], "")
+
+
+class TiraMesesVistaTest(TiraMesesBase):
+    hoy = HOY_MAR_2027
+
+    def mostrar(self):
+        # Al mostrarse, la pestaña de Infoplazas carga y pinta su catálogo (showEvent -> load_data);
+        # si otro test ya llenó ese catálogo, tarda ~30 s. La tira no la necesita.
+        for clase in (informe.InfoplazasTabWidget, informe.RegionalesTabWidget):
+            if hasattr(clase, "load_data"):
+                p = patch.object(clase, "load_data", lambda *a, **k: None)
+                p.start()
+                self.addCleanup(p.stop)
+        self.w.resize(1200, 900)
+        self.w.show()
+        self.addCleanup(self.w.hide)
+        self.app.processEvents()
+        self.app.processEvents()
+
+    def test_cuatro_tarjetas_visibles_y_abre_en_el_mes_actual(self):
+        self.cargar(2027, 1)
+        self.mostrar()
+        tira = self.w.tira_capacitaciones
+        tarjetas = tira.tarjetas()
+        self.assertEqual(len(tarjetas), 7)
+        visible = tira.scroll.viewport().width()
+        ancho = tarjetas[0].width()
+        self.assertTrue(all(t.width() == ancho for t in tarjetas))
+        self.assertLessEqual(4 * ancho + 3 * tira.ESPACIO, visible)
+        self.assertGreater(4 * ancho + 3 * tira.ESPACIO, visible - 5)   # cuatro llenan el ancho visible
+        barra = tira.scroll.horizontalScrollBar()
+        self.assertGreater(barra.maximum(), 0)
+        self.assertEqual(barra.value(), barra.maximum())
+        # la tarjeta del mes actual (la última) queda a la vista
+        ultima = tarjetas[-1]
+        izq = ultima.mapTo(tira.scroll.viewport(), ultima.rect().topLeft()).x()
+        self.assertGreaterEqual(izq, 0)
+        self.assertLessEqual(izq + ultima.width(), visible)
+
+    def test_actualizar_en_vivo_no_devuelve_el_desplazamiento_al_final(self):
+        self.cargar(2027, 1)
+        self.mostrar()
+        tira = self.w.tira_capacitaciones
+        barra = tira.scroll.horizontalScrollBar()
+        barra.setValue(0)
+        self.w.render_capacitaciones_tabla([cap("Enero", horas=5)])
+        self.assertEqual(barra.value(), 0)
+        self.assertEqual(self.textos(tira)[4][1], "10 / 30 pts")
+
+    def test_con_cuatro_meses_no_hay_desplazamiento(self):
+        self.hoy = HOY_DIC_2026
+        self.cargar(2026, 3)
+        self.mostrar()
+        self.assertEqual(self.w.tira_capacitaciones.scroll.horizontalScrollBar().maximum(), 0)

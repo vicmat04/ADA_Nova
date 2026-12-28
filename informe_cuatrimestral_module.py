@@ -10,16 +10,16 @@ sincronización con Supabase y respaldo/restauración cloud post-formateo.
 import os
 import sys
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Dict, List, Any, Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl
+from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QEvent
 from PyQt5.QtGui import QColor, QFont, QDesktopServices
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QGroupBox, QMessageBox, QFrame,
-    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog
+    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar
 )
 
 from database_manager import db
@@ -322,6 +322,212 @@ class InformeCuatrimestralSyncThread(QThread):
             )
         except Exception as e:
             print(f"[BG_SYNC_WARN] Error sincronizando en segundo plano con Supabase: {e}")
+
+
+def hoy_actual() -> date:
+    """Fecha de hoy; los tests la reemplazan para que la tira de meses sea determinista."""
+    return date.today()
+
+
+class InformeCuatrimestralTiraMesesThread(QThread):
+    """Consulta a Supabase, en segundo plano, el informe de otro cuatrimestre para la tira de meses."""
+    datos_listos = pyqtSignal(str, int, int, object, str)  # infoplaza, año, cuatrimestre, datos (o None), error
+
+    def __init__(self, infoplaza_id: str, anio: int, cuatrimestre: int, parent=None):
+        super().__init__(parent)
+        self.infoplaza_id = infoplaza_id
+        self.anio = anio
+        self.cuatrimestre = cuatrimestre
+
+    def run(self):
+        datos, error = None, ""
+        try:
+            datos, err = supabase_manager.pull_informe_full(
+                infoplaza_numero=int(self.infoplaza_id), anio=self.anio, cuatrimestre=self.cuatrimestre)
+            if err or not datos:
+                datos, error = None, str(err or "sin datos")
+        except Exception as e:
+            datos, error = None, str(e) or e.__class__.__name__
+        self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, datos, error)
+
+
+class TarjetaMesWidget(QFrame):
+    """Tarjeta de un mes en la tira: nombre, puntos / meta, % del compromiso y barra de avance."""
+    COLOR_ACTUAL = "#0ea5e9"
+    ALTO = 104
+
+    def __init__(self, parent=None, is_dark=False):
+        super().__init__(parent)
+        self.setObjectName("TarjetaMes")
+        self._dark = is_dark
+        self._actual = False
+        self.setFixedHeight(self.ALTO)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(3)
+        fila = QHBoxLayout()
+        fila.setSpacing(6)
+        self.lbl_mes = QLabel()
+        self.chip_actual = QLabel("mes actual")
+        self.chip_actual.setStyleSheet(
+            f"background: {self.COLOR_ACTUAL}; color: white; font-size: 10px; font-weight: bold; "
+            "border-radius: 7px; padding: 1px 7px;")
+        self.chip_actual.setVisible(False)
+        fila.addWidget(self.lbl_mes)
+        fila.addStretch(1)
+        fila.addWidget(self.chip_actual)
+        self.lbl_puntos = QLabel()
+        self.lbl_pct = QLabel()
+        self.barra = QProgressBar()
+        self.barra.setRange(0, 1000)
+        self.barra.setTextVisible(False)
+        self.barra.setFixedHeight(6)
+        lay.addLayout(fila)
+        lay.addWidget(self.lbl_puntos)
+        lay.addWidget(self.lbl_pct)
+        lay.addWidget(self.barra)
+        self._aplicar_estilo()
+
+    def actualizar(self, t, titulo: str):
+        self.lbl_mes.setText(titulo)
+        self.lbl_puntos.setText(t.linea_puntos)
+        self.lbl_pct.setText(t.linea_pct)
+        self.barra.setValue(int(round(t.progreso * 1000)))
+        self.chip_actual.setVisible(t.actual)
+        self.setToolTip(f"{t.nombre} {t.anio}")
+        if t.estado == "sin_datos":
+            self.setToolTip(f"{t.nombre} {t.anio}: no se pudo consultar este período. "
+                            "Se vuelve a intentar al cargar el informe.")
+        if t.actual != self._actual:
+            self._actual = t.actual
+            self._aplicar_estilo()
+
+    def set_dark(self, dark: bool):
+        if dark != self._dark:
+            self._dark = dark
+            self._aplicar_estilo()
+
+    def _aplicar_estilo(self):
+        dark = self._dark
+        fondo = "#1e293b" if dark else "#f1f5f9"
+        borde = self.COLOR_ACTUAL if self._actual else ("#334155" if dark else "#cbd5e1")
+        grosor = 2 if self._actual else 1
+        principal = "#f8fafc" if dark else "#0f172a"
+        secundario = "#94a3b8" if dark else "#64748b"
+        pista = "#334155" if dark else "#e2e8f0"
+        self.setStyleSheet(f"""
+            QFrame#TarjetaMes {{ background-color: {fondo}; border: {grosor}px solid {borde}; border-radius: 10px; }}
+            QFrame#TarjetaMes QLabel {{ background: transparent; border: none; color: {secundario}; font-size: 12px; }}
+            QFrame#TarjetaMes QProgressBar {{ background: {pista}; border: none; border-radius: 3px; }}
+            QFrame#TarjetaMes QProgressBar::chunk {{ background: #0284c7; border-radius: 3px; }}
+        """)
+        self.lbl_mes.setStyleSheet(f"color: {principal}; font-size: 13px; font-weight: bold;")
+        self.lbl_puntos.setStyleSheet(f"color: {principal}; font-size: 15px; font-weight: bold;")
+
+
+class TiraMesesWidget(QFrame):
+    """Tira horizontal de tarjetas por mes (Metas 2027): se ven 4 a lo ancho y el resto se desplaza."""
+    VISIBLES = 4
+    ESPACIO = 10
+
+    def __init__(self, titulo: str, parent=None, is_dark=False):
+        super().__init__(parent)
+        self.setObjectName("TiraMeses")
+        self._dark = is_dark
+        self._claves = []
+        self._tarjetas = []
+        self._pendiente_final = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.lbl_titulo = QLabel(titulo)
+        lay.addWidget(self.lbl_titulo)
+
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 18)
+        self.contenedor = QWidget()
+        self.contenedor.setObjectName("TiraContenedor")
+        self._fila = QHBoxLayout(self.contenedor)
+        self._fila.setContentsMargins(0, 0, 0, 0)
+        self._fila.setSpacing(self.ESPACIO)
+        self._fila.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.scroll.setWidget(self.contenedor)
+        self.scroll.viewport().installEventFilter(self)
+        lay.addWidget(self.scroll)
+        self._aplicar_estilo()
+
+    @staticmethod
+    def ancho_tarjeta(ancho_visible: int, visibles: int = 4, espacio: int = 10) -> int:
+        """Ancho de cada tarjeta para que `visibles` llenen el ancho visible."""
+        return max(110, (ancho_visible - (visibles - 1) * espacio) // visibles)
+
+    def tarjetas(self) -> list:
+        return list(self._tarjetas)
+
+    def set_tarjetas(self, tarjetas: list):
+        claves = [(t.anio, t.mes) for t in tarjetas]
+        mostrar_anio = len({t.anio for t in tarjetas}) > 1
+        if claves != self._claves:
+            for w in self._tarjetas:
+                self._fila.removeWidget(w)
+                w.setParent(None)
+                w.deleteLater()
+            self._tarjetas = [TarjetaMesWidget(self.contenedor, self._dark) for _ in tarjetas]
+            for w in self._tarjetas:
+                self._fila.addWidget(w)
+            self._claves = claves
+            self._pendiente_final = True
+        for w, t in zip(self._tarjetas, tarjetas):
+            w.actualizar(t, f"{t.nombre} {t.anio}" if mostrar_anio else t.nombre)
+        self._aplicar_anchos()
+        if self._pendiente_final:
+            QTimer.singleShot(0, self._ir_al_final)
+
+    def set_dark(self, dark: bool):
+        self._dark = dark
+        for w in self._tarjetas:
+            w.set_dark(dark)
+        self._aplicar_estilo()
+
+    def _aplicar_estilo(self):
+        sec = "#94a3b8" if self._dark else "#64748b"
+        self.lbl_titulo.setStyleSheet(f"color: {sec}; font-size: 12px; font-weight: bold;")
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }"
+                                  "QWidget#TiraContenedor { background: transparent; }")
+        self.scroll.viewport().setAutoFillBackground(False)
+
+    def _aplicar_anchos(self):
+        ancho = self.ancho_tarjeta(self.scroll.viewport().width(), self.VISIBLES, self.ESPACIO)
+        for w in self._tarjetas:
+            w.setFixedWidth(ancho)
+
+    def _ir_al_final(self):
+        """Deja a la vista el último mes (el actual); espera a que la tira esté visible."""
+        if not self._pendiente_final or not self.isVisible():
+            return
+        self._aplicar_anchos()
+        self._fila.activate()
+        barra = self.scroll.horizontalScrollBar()
+        barra.setValue(barra.maximum())
+        self._pendiente_final = False
+
+    def eventFilter(self, obj, event):
+        if obj is self.scroll.viewport() and event.type() == QEvent.Resize:
+            self._aplicar_anchos()
+            if self._pendiente_final:
+                QTimer.singleShot(0, self._ir_al_final)
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pendiente_final:
+            QTimer.singleShot(0, self._ir_al_final)
+
 
 
 def aplicar_estilo_checkbox_srv(chk: QCheckBox, is_dark: bool):
@@ -1467,6 +1673,13 @@ class InformeCuatrimestralWidget(QWidget):
         self.debounce_sync_timer.timeout.connect(self._ejecutar_sincronizacion_background)
         self.sync_thread = None
 
+        # Tira de meses (Metas 2027): datos de otros cuatrimestres y consultas en curso
+        self._tiras = {}
+        self._tira_cache = {}       # (infoplaza, anio, cuatrimestre) -> {clave de tira: registros}
+        self._tira_errores = {}     # (infoplaza, anio, cuatrimestre) -> mensaje del último intento fallido
+        self._tira_pendientes = set()
+        self._tira_hilos = []
+
         self.init_ui()
         self.cargar_datos_infoplaza()
         self.update_theme(self.is_dark_mode)
@@ -1849,6 +2062,9 @@ class InformeCuatrimestralWidget(QWidget):
 
         layout.addLayout(cards_layout)
 
+        self.tira_capacitaciones = self._crear_tira("capacitaciones")
+        layout.addWidget(self.tira_capacitaciones)
+
         # Formulario de Nueva Capacitación
         self.form_box_cap = QGroupBox("➕ Agregar Nueva Capacitación o Curso")
         self.form_box_cap.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
@@ -1958,6 +2174,125 @@ class InformeCuatrimestralWidget(QWidget):
 
     # --- Capacitaciones: modo por período (Metas 2027) ---
 
+    # --- Tira de meses (Metas 2027) ---
+
+    _TIRA_NUBE = {"capacitaciones": "capacitaciones", "actividades": "otras_actividades",
+                  "virtuales": "cursos_virtuales"}
+
+    def _crear_tira(self, clave: str) -> "TiraMesesWidget":
+        comp = metas2027_reglas.COMPROMISOS[clave]
+        tira = TiraMesesWidget(f"{comp.nombre} · meta {comp.meta} pts = {comp.valor} %",
+                               is_dark=self.is_dark_mode)
+        tira.setVisible(self._periodo_usa_reglas_2027())
+        self._tiras[clave] = tira
+        return tira
+
+    def _registros_vivos(self, clave: str) -> List[Dict[str, Any]]:
+        obtener = {"capacitaciones": self.obtener_capacitaciones_de_tabla,
+                   "actividades": self.obtener_actividades_de_tabla,
+                   "virtuales": self.obtener_cursos_virtuales_de_tabla}[clave]
+        return obtener()
+
+    @staticmethod
+    def _puntos_de_registro(clave: str, registro: Dict[str, Any]) -> int:
+        registro = dict(registro)
+        registro["categoria"] = _formatear_categoria(registro.get("categoria"))
+        funcion = {"capacitaciones": puntos_meta_capacitacion, "actividades": puntos_meta_actividad,
+                   "virtuales": puntos_meta_curso_virtual}[clave]
+        return funcion(registro)[0]
+
+    def _actualizar_tiras(self, solicitar: bool = False):
+        """Muestra u oculta las tiras según el período y las recalcula; `solicitar` consulta otros cuatrimestres."""
+        if not self._periodo_usa_reglas_2027():
+            for tira in self._tiras.values():
+                tira.setVisible(False)
+            return
+        if solicitar:
+            self._solicitar_otros_cuatrimestres()
+        for clave in self._tiras:
+            self._refrescar_tira(clave)
+
+    def _refrescar_tira(self, clave: str):
+        """Recalcula una tira: el cuatrimestre cargado sale de la tabla; los demás, de lo bajado de Supabase."""
+        tira = self._tiras.get(clave)
+        if tira is None or not hasattr(self, '_cv_cols'):
+            return
+        usa_2027 = self._periodo_usa_reglas_2027()
+        tira.setVisible(usa_2027)
+        if not usa_2027:
+            return
+        vivos = self._registros_vivos(clave)
+        if self.infoplaza_id:
+            # lo que se ve en las tablas es lo más reciente del período cargado: sirve si se navega a otro período
+            entrada = self._tira_cache.setdefault(self._clave_cache(self.current_anio, self.current_cuatrimestre), {})
+            entrada[clave] = [dict(r) for r in vivos]
+        hoy = hoy_actual()
+        periodo = (self.current_anio, self.current_cuatrimestre)
+        por_mes_vivo = metas2027_reglas.puntos_por_mes(vivos, lambda r: self._puntos_de_registro(clave, r))
+        tarjetas = []
+        for anio, mes in metas2027_reglas.meses_evaluados(hoy):
+            cuat = metas2027_reglas.cuatrimestre_de_mes(mes)
+            nombre = metas2027_reglas.MESES[mes - 1]
+            if (anio, cuat) == periodo:
+                estado, puntos = self._estado_mes(por_mes_vivo, nombre)
+            else:
+                llave = self._clave_cache(anio, cuat)
+                registros = self._tira_cache.get(llave, {}).get(clave)
+                if registros is not None:
+                    por_mes = metas2027_reglas.puntos_por_mes(registros, lambda r: self._puntos_de_registro(clave, r))
+                    estado, puntos = self._estado_mes(por_mes, nombre)
+                elif llave in self._tira_errores or not self.infoplaza_id:
+                    estado, puntos = "sin_datos", None
+                else:
+                    estado, puntos = "cargando", None
+            tarjetas.append(metas2027_reglas.tarjeta_mes(anio, mes, clave, estado, puntos, hoy))
+        tira.set_tarjetas(tarjetas)
+
+    @staticmethod
+    def _estado_mes(por_mes: Dict[str, int], nombre: str) -> tuple:
+        return ("ok", por_mes[nombre]) if nombre in por_mes else ("vacio", None)
+
+    def _clave_cache(self, anio: int, cuatrimestre: int) -> tuple:
+        return (str(self.infoplaza_id) if self.infoplaza_id else None, anio, cuatrimestre)
+
+    def _solicitar_otros_cuatrimestres(self):
+        """Pide a Supabase, en segundo plano, los cuatrimestres de la tira que aún no se tienen (uno por consulta)."""
+        if not self.infoplaza_id:
+            return
+        periodo = (self.current_anio, self.current_cuatrimestre)
+        pedidos = []
+        for anio, mes in metas2027_reglas.meses_evaluados(hoy_actual()):
+            par = (anio, metas2027_reglas.cuatrimestre_de_mes(mes))
+            if par != periodo and par not in pedidos:
+                pedidos.append(par)
+        for anio, cuat in pedidos:
+            llave = self._clave_cache(anio, cuat)
+            entrada = self._tira_cache.get(llave, {})
+            if llave in self._tira_pendientes or all(clave in entrada for clave in self._TIRA_NUBE):
+                continue
+            self._tira_pendientes.add(llave)
+            hilo = InformeCuatrimestralTiraMesesThread(str(self.infoplaza_id), anio, cuat, parent=self)
+            hilo.datos_listos.connect(self._on_tira_datos)
+            self._tira_hilos.append(hilo)
+            hilo.start()
+
+    def _on_tira_datos(self, infoplaza: str, anio: int, cuatrimestre: int, datos, error: str):
+        llave = (infoplaza, anio, cuatrimestre)
+        self._tira_pendientes.discard(llave)
+        self._tira_hilos = [h for h in self._tira_hilos
+                            if (h.infoplaza_id, h.anio, h.cuatrimestre) != llave]
+        if error or not datos:
+            self._tira_errores[llave] = error or "sin datos"
+        else:
+            self._tira_errores.pop(llave, None)
+            entrada = self._tira_cache.setdefault(llave, {})
+            for clave, campo in self._TIRA_NUBE.items():
+                # lo que ya viene de las tablas es más reciente que lo bajado: no se pisa
+                entrada.setdefault(clave, list(datos.get(campo) or []))
+        if str(self.infoplaza_id or "") == infoplaza:
+            self._actualizar_tiras()
+
+
     def _periodo_usa_reglas_2027(self) -> bool:
         return metas2027_reglas.usa_reglas_2027(self.current_anio, self.current_cuatrimestre)
 
@@ -2064,6 +2399,9 @@ class InformeCuatrimestralWidget(QWidget):
         self.lbl_act_info = QLabel("<b>Punto II: Otras actividades realizadas en la Infoplaza</b> <i>(Reuniones, tardes de cine, ferias, giras médicas, etc. NO capacitaciones ni cursos)</i>")
         self.lbl_act_info.setWordWrap(True)
         layout.addWidget(self.lbl_act_info)
+
+        self.tira_actividades = self._crear_tira("actividades")
+        layout.addWidget(self.tira_actividades)
 
         self.form_box_act = QGroupBox("➕ Agregar Nueva Actividad Especial")
         form_layout = QHBoxLayout(self.form_box_act)
@@ -2256,6 +2594,9 @@ class InformeCuatrimestralWidget(QWidget):
                                   "por un usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).</i>")
         self.lbl_cv_info.setWordWrap(True)
         layout.addWidget(self.lbl_cv_info)
+
+        self.tira_cursos_virtuales = self._crear_tira("virtuales")
+        layout.addWidget(self.tira_cursos_virtuales)
 
         self.form_box_cv = QGroupBox("➕ Agregar Curso Virtual")
         form_layout = QHBoxLayout(self.form_box_cv)
@@ -2462,6 +2803,7 @@ class InformeCuatrimestralWidget(QWidget):
             btn_layout.addWidget(btn_edit)
             btn_layout.addWidget(btn_del)
             self.table_cv.setCellWidget(row, col["accion"], btn_container)
+        self._refrescar_tira("virtuales")
 
     def obtener_cursos_virtuales_de_tabla(self) -> List[Dict[str, Any]]:
         """Registros reales de la tabla (guardados en la celda de mes al renderizar)."""
@@ -2947,6 +3289,9 @@ class InformeCuatrimestralWidget(QWidget):
         if hasattr(self, 'lbl_anexos_note'):
             self.lbl_anexos_note.setStyleSheet(f"font-size: 12px; color: {text_main};")
 
+        for tira in getattr(self, '_tiras', {}).values():
+            tira.set_dark(is_dark)
+
         # Refrescar tablas y sub-módulos
         self.actualizar_cuadro_visitas()
         self.actualizar_tarjeta_rendimiento()
@@ -3100,6 +3445,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.actualizar_combo_meses()
         self.actualizar_encabezado_titulo()
         self.cargar_informe_actual()
+        self._actualizar_tiras()
         if hasattr(self, 'tab_infoplazas') and self.tab_infoplazas:
             self.tab_infoplazas._on_periodo_changed()
         if hasattr(self, 'tab_regionales') and self.tab_regionales:
@@ -3368,6 +3714,9 @@ class InformeCuatrimestralWidget(QWidget):
             if self._periodo_usa_reglas_2027():
                 self.render_cursos_virtuales_tabla(data_local.get('cursos_virtuales') or [])
 
+            # Tira de meses (Metas 2027): al cargar el informe se piden los otros cuatrimestres
+            self._actualizar_tiras(solicitar=True)
+
             # 5. Pestaña Estadística y Cumplimiento (Recalcular con la nueva BD de Access)
             self.actualizar_cuadro_visitas()
             self.actualizar_tarjeta_rendimiento()
@@ -3598,6 +3947,7 @@ class InformeCuatrimestralWidget(QWidget):
         finally:
             self.table_cap.blockSignals(False)
             self._updating_table_cap = False
+        self._refrescar_tira("capacitaciones")
 
     def _on_table_cap_item_changed(self, item: QTableWidgetItem):
         if getattr(self, '_updating_table_cap', False):
@@ -4329,6 +4679,7 @@ class InformeCuatrimestralWidget(QWidget):
         finally:
             self.table_act.blockSignals(False)
             self._updating_table_act = False
+        self._refrescar_tira("actividades")
 
     def _on_table_act_item_changed(self, item: QTableWidgetItem):
         if getattr(self, '_updating_table_act', False):
