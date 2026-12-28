@@ -1,4 +1,8 @@
-"""Metas 2027 Etapa 1 (T6): tira de resumen por mes del Informe Cuatrimestral (S7).
+"""Metas 2027 Etapa 1 (T6, T9, T10): resumen por mes del Informe Cuatrimestral (S7, S11, S12).
+
+Desde T10 la tira de tarjetas es la barra compacta de cada pestaña (indicadores de mes con barra fina); lo que
+mide cada mes (puntos, % del compromiso, otros cuatrimestres desde Supabase) sigue igual. El contenido nuevo de
+la barra, los filtros y los formularios se prueban en test_informe_barra_compacta_2027.py.
 
 Sin red ni base real: `database_manager` se importa con APPDATA temporal, las
 credenciales de Supabase no se leen y `db` / `supabase_manager` del módulo se
@@ -147,7 +151,14 @@ class TiraMesesBase(unittest.TestCase):
         self.ir_a_periodo(anio, cuat)
 
     def textos(self, tira):
-        return [(c.lbl_mes.text(), c.lbl_puntos.text(), c.lbl_pct.text()) for c in tira.tarjetas()]
+        """(mes, puntos / meta, % del compromiso) de cada indicador; «—» y «sin registros» si el mes está vacío."""
+        textos = []
+        for c in tira.tarjetas():
+            i = c.indicador
+            ok = i.estado == "ok"
+            textos.append((i.nombre, f"{i.puntos} / {i.meta} pts" if ok else "—",
+                           i.porcentaje if ok else "sin registros"))
+        return textos
 
     def mostrar(self):
         # Al mostrarse, la pestaña de Infoplazas carga y pinta su catálogo (showEvent -> load_data);
@@ -208,11 +219,12 @@ class TiraMesesCapacitacionesTest(TiraMesesBase):
 
     def test_mes_actual_con_chip_y_borde_resaltado(self):
         self.cargar(2026, 3)
+        self.w.update_theme(False)
         tarjetas = self.w.tira_capacitaciones.tarjetas()
         self.assertEqual([c.chip_actual.isHidden() for c in tarjetas], [True, True, True, False])
         self.assertEqual(tarjetas[3].chip_actual.text(), "mes actual")
-        self.assertIn("#0ea5e9", tarjetas[3].styleSheet())
-        self.assertNotIn("#0ea5e9", tarjetas[0].styleSheet())
+        self.assertIn("border: 1px solid #0284c7", tarjetas[3].styleSheet())
+        self.assertNotIn("border: 1px solid #0284c7", tarjetas[0].styleSheet())
 
     def test_tema_oscuro_y_claro_cambian_los_colores(self):
         self.cargar(2026, 3)
@@ -225,12 +237,19 @@ class TiraMesesCapacitacionesTest(TiraMesesBase):
         self.assertEqual(self.w.tira_capacitaciones.tarjetas()[0].styleSheet(), oscuro)
 
     def test_oculta_antes_de_septiembre_2026_y_vuelve_a_aparecer(self):
+        # T10: sin las tarjetas KPI, la barra de Capacitaciones queda solo con sus totales (ver barra_compacta);
+        # Actividades y Cursos Virtuales no mostraban nada antes y siguen sin mostrarlo
         self.cargar(2026, 2)
-        tiras = (self.w.tira_capacitaciones, self.w.tira_actividades, self.w.tira_cursos_virtuales)
-        self.assertTrue(all(t.isHidden() for t in tiras))
+        w = self.w
+        self.assertTrue(w.tira_actividades.isHidden())
+        self.assertTrue(w.tira_cursos_virtuales.isHidden())
+        self.assertEqual(w.tira_capacitaciones.tarjetas(), [])
+        self.assertTrue(w.tira_capacitaciones.lbl_meta.isHidden())
         self.assertEqual(self.consultas, [])
         self.cargar(2026, 3)
+        tiras = (w.tira_capacitaciones, w.tira_actividades, w.tira_cursos_virtuales)
         self.assertFalse(any(t.isHidden() for t in tiras))
+        self.assertFalse(any(t.lbl_meta.isHidden() for t in tiras))
 
     def test_actualiza_al_agregar_editar_y_eliminar(self):
         self.cargar(2026, 3)
@@ -372,57 +391,63 @@ class TiraMesesOtrosCuatrimestresTest(TiraMesesBase):
 class TiraMesesVistaTest(TiraMesesBase):
     hoy = HOY_MAR_2027
 
-    def test_cuatro_tarjetas_visibles_y_abre_en_el_mes_actual(self):
+    def visibles(self, tira):
+        return [t.indicador.nombre for t in tira.tarjetas() if not t.isHidden()]
+
+    def test_cuatro_indicadores_visibles_y_abre_en_el_mes_actual(self):
         self.cargar(2027, 1)
         self.mostrar()
         tira = self.w.tira_capacitaciones
-        tarjetas = tira.tarjetas()
-        self.assertEqual(len(tarjetas), 7)
-        visible = tira.scroll.viewport().width()
-        ancho = tarjetas[0].width()
-        self.assertTrue(all(t.width() == ancho for t in tarjetas))
-        self.assertLessEqual(4 * ancho + 3 * tira.ESPACIO, visible)
-        self.assertGreater(4 * ancho + 3 * tira.ESPACIO, visible - 5)   # cuatro llenan el ancho visible
-        barra = tira.scroll.horizontalScrollBar()
-        self.assertGreater(barra.maximum(), 0)
-        self.assertEqual(barra.value(), barra.maximum())
-        # la tarjeta del mes actual (la última) queda a la vista
-        ultima = tarjetas[-1]
-        izq = ultima.mapTo(tira.scroll.viewport(), ultima.rect().topLeft()).x()
-        self.assertGreaterEqual(izq, 0)
-        self.assertLessEqual(izq + ultima.width(), visible)
+        self.assertEqual(len(tira.tarjetas()), 7)
+        self.assertEqual(self.visibles(tira), ["Diciembre", "Enero", "Febrero", "Marzo"])
+        self.assertFalse(tira.btn_anterior.isHidden())
+        self.assertTrue(tira.btn_anterior.isEnabled())
+        self.assertFalse(tira.btn_siguiente.isEnabled())   # ya está en el mes actual
+        # el mes actual (el último) queda a la vista
+        ultima = tira.tarjetas()[-1]
+        self.assertTrue(ultima.isVisible())
+        self.assertLessEqual(ultima.mapTo(tira, ultima.rect().bottomRight()).x(), tira.width())
+
+    def test_las_flechas_recorren_los_meses_anteriores(self):
+        self.cargar(2027, 1)
+        self.mostrar()
+        tira = self.w.tira_capacitaciones
+        for _ in range(3):
+            tira.btn_anterior.click()
+        self.assertEqual(self.visibles(tira), ["Septiembre", "Octubre", "Noviembre", "Diciembre"])
+        self.assertFalse(tira.btn_anterior.isEnabled())
 
     def test_actualizar_en_vivo_no_devuelve_el_desplazamiento_al_final(self):
         self.cargar(2027, 1)
         self.mostrar()
         tira = self.w.tira_capacitaciones
-        barra = tira.scroll.horizontalScrollBar()
-        barra.setValue(0)
+        for _ in range(3):
+            tira.btn_anterior.click()
         self.w.render_capacitaciones_tabla([cap("Enero", horas=5)])
-        self.assertEqual(barra.value(), 0)
+        self.assertEqual(self.visibles(tira), ["Septiembre", "Octubre", "Noviembre", "Diciembre"])
         self.assertEqual(self.textos(tira)[4][1], "10 / 30 pts")
 
-    def test_con_cuatro_meses_no_hay_desplazamiento(self):
+    def test_con_cuatro_meses_no_hay_flechas(self):
         self.hoy = HOY_DIC_2026
         self.cargar(2026, 3)
         self.mostrar()
-        self.assertEqual(self.w.tira_capacitaciones.scroll.horizontalScrollBar().maximum(), 0)
+        tira = self.w.tira_capacitaciones
+        self.assertTrue(tira.btn_anterior.isHidden())
+        self.assertTrue(tira.btn_siguiente.isHidden())
+        self.assertEqual(len(self.visibles(tira)), 4)
 
 
 def aviso_visible(tira):
-    """Texto del aviso de registros sin mes de la tira, o None si está oculto."""
-    return None if tira.lbl_aviso.isHidden() else tira.lbl_aviso.text()
+    """Texto del aviso de registros sin completar de la barra, o None si está oculto."""
+    return None if tira.btn_aviso.isHidden() else tira.btn_aviso.text()
 
 
-def aviso_plural(n):
-    return f"{n} registros sin mes: complétalos para que sumen"
-
-
-AVISO_SINGULAR = "1 registro sin mes: complétalo para que sume"
+# T10 (S12f): un solo aviso, con el mismo texto sea cual sea la cantidad; reemplaza el «N registros sin mes»
+AVISO = "⚠ Registros sin completar: complétalos para que sumen"
 
 
 class TiraMesesRevisionT9Test(TiraMesesBase):
-    """T9 (S11): la tira solo trae lo del mockup, sin huecos, y avisa de los registros sin mes."""
+    """T9 (S11), revisado en T10 (S12): sin extras ni huecos, y un aviso cuando hay registros sin completar."""
 
     def tiras(self):
         w = self.w
@@ -436,49 +461,46 @@ class TiraMesesRevisionT9Test(TiraMesesBase):
         self.cargar(2027, 1, caps=[cap("Enero")], acts=[act("Enero")], cvs=[cv("Enero")])
         for tira in self.tiras().values():
             textos = [lbl.text() for lbl in tira.findChildren(QLabel)]
-            for prohibido in ("meta", "·", "cargando", "sin datos", "2026", "2027"):
+            for prohibido in ("cargando", "sin datos", "2026", "2027"):
                 self.assertFalse([t for t in textos if prohibido in t], f"{prohibido!r} en {textos}")
             self.assertFalse(hasattr(tira, "lbl_titulo"))
             self.assertEqual([t.lbl_mes.text() for t in tira.tarjetas()],
-                             ["Septiembre", "Octubre", "Noviembre", "Diciembre", "Enero", "Febrero", "Marzo"])
+                             ["Sep", "Oct", "Nov", "Dic", "Ene", "Feb", "Mar"])
 
-    # --- aviso de registros sin mes ---
+    # --- aviso de registros sin completar (los sin mes cuentan) ---
 
     def test_aviso_oculto_si_todos_los_registros_traen_mes(self):
         self.cargar(2026, 3, caps=[cap("Octubre")], acts=[act("Octubre")], cvs=[cv("Octubre")])
         for tira in self.tiras().values():
             self.assertIsNone(aviso_visible(tira))
 
-    def test_aviso_plural_y_singular_en_cada_pestana(self):
+    def test_aviso_igual_en_cada_pestana_sin_importar_la_cantidad(self):
         self.cargar(2026, 3, caps=[cap(""), cap(None), cap("Octubre")],
                     acts=[act(None), act("Octubre")], cvs=[cv(None), cv(""), cv(None), cv("Octubre")])
-        tiras = self.tiras()
-        self.assertEqual(aviso_visible(tiras["cap"]), aviso_plural(2))
-        self.assertEqual(aviso_visible(tiras["act"]), AVISO_SINGULAR)
-        self.assertEqual(aviso_visible(tiras["cv"]), aviso_plural(3))
-        self.assertEqual(aviso_plural(2), "2 registros sin mes: complétalos para que sumen")
+        for tira in self.tiras().values():
+            self.assertEqual(aviso_visible(tira), AVISO)
 
     def test_aviso_no_cambia_lo_que_suman_los_meses(self):
         self.cargar(2026, 3, caps=[cap("Octubre", horas=5), cap("", horas=5)])
         textos = self.textos(self.w.tira_capacitaciones)
         self.assertEqual(textos[1][1], "10 / 30 pts")
         self.assertEqual([t[2] for t in textos if t[0] != "Octubre"], ["sin registros"] * 3)
-        self.assertEqual(aviso_visible(self.w.tira_capacitaciones), AVISO_SINGULAR)
+        self.assertEqual(aviso_visible(self.w.tira_capacitaciones), AVISO)
 
     def test_aviso_se_actualiza_al_cargar_borrar_y_reemplazar_registros(self):
         self.cargar(2026, 3, caps=[cap("")], cvs=[cv(None)])
         w = self.w
-        self.assertEqual(aviso_visible(w.tira_capacitaciones), AVISO_SINGULAR)
+        self.assertEqual(aviso_visible(w.tira_capacitaciones), AVISO)
         w.render_capacitaciones_tabla([cap(""), cap(""), cap(None)])
-        self.assertEqual(aviso_visible(w.tira_capacitaciones), aviso_plural(3))
+        self.assertEqual(aviso_visible(w.tira_capacitaciones), AVISO)
         with patch.object(w, "_confirmar_eliminacion", return_value=True):
             w.eliminar_capacitacion(0)
-            self.assertEqual(aviso_visible(w.tira_capacitaciones), aviso_plural(2))
+            self.assertEqual(aviso_visible(w.tira_capacitaciones), AVISO)
             w.eliminar_capacitacion(0)
             w.eliminar_capacitacion(0)
         self.assertIsNone(aviso_visible(w.tira_capacitaciones))
         # cursos virtuales: borrar el único registro sin mes oculta el aviso
-        self.assertEqual(aviso_visible(w.tira_cursos_virtuales), AVISO_SINGULAR)
+        self.assertEqual(aviso_visible(w.tira_cursos_virtuales), AVISO)
         with patch.object(w, "_confirmar_eliminacion", return_value=True):
             w.eliminar_curso_virtual(0)
         self.assertIsNone(aviso_visible(w.tira_cursos_virtuales))
@@ -487,7 +509,7 @@ class TiraMesesRevisionT9Test(TiraMesesBase):
         sin_mes = {**act(None), "horas": None, "responsable": None}
         self.cargar(2026, 3, acts=[sin_mes, act("Octubre")])
         w = self.w
-        self.assertEqual(aviso_visible(w.tira_actividades), AVISO_SINGULAR)
+        self.assertEqual(aviso_visible(w.tira_actividades), AVISO)
         w._on_table_act_double_clicked(w.table_act.model().index(0, w._act_cols["actividad"]))
         w.combo_act_categoria.setCurrentIndex(w.combo_act_categoria.findText(CAT_ACT))
         w.combo_act_mes.setCurrentIndex(w.combo_act_mes.findText("Noviembre"))
@@ -500,26 +522,26 @@ class TiraMesesRevisionT9Test(TiraMesesBase):
 
     def test_aviso_oculto_antes_de_septiembre_2026(self):
         self.cargar(2026, 2, caps=[cap("")])
-        self.assertTrue(self.w.tira_capacitaciones.isHidden())
+        self.assertIsNone(aviso_visible(self.w.tira_capacitaciones))
         self.cargar(2026, 3, caps=[cap("")])
-        self.assertEqual(aviso_visible(self.w.tira_capacitaciones), AVISO_SINGULAR)
+        self.assertEqual(aviso_visible(self.w.tira_capacitaciones), AVISO)
         self.cargar(2026, 2, caps=[cap("")])
-        self.assertTrue(self.w.tira_capacitaciones.isHidden())
+        self.assertIsNone(aviso_visible(self.w.tira_capacitaciones))
 
     def test_aviso_tiene_color_legible_en_tema_oscuro_y_claro(self):
         self.cargar(2026, 3, caps=[cap("")])
-        lbl = self.w.tira_capacitaciones.lbl_aviso
+        boton = self.w.tira_capacitaciones.btn_aviso
         self.w.update_theme(True)
-        oscuro = lbl.styleSheet()
+        oscuro = boton.styleSheet()
         self.w.update_theme(False)
-        claro = lbl.styleSheet()
+        claro = boton.styleSheet()
         self.assertNotEqual(oscuro, claro)
         self.w.update_theme(True)
-        self.assertEqual(lbl.styleSheet(), oscuro)
+        self.assertEqual(boton.styleSheet(), oscuro)
 
 
 class DisposicionRevisionT9Test(TiraMesesBase):
-    """T9 (S11): sin huecos alrededor de la tira, combos de «Mes» y columna «Mes» sin recortes, caja de CV."""
+    """T9 (S11), revisado en T10: sin huecos alrededor de la barra, combos de «Mes» y columna «Mes» sin recortes."""
 
     HUECO_MAXIMO = 24   # separación normal entre bloques (10 px) con margen para el aviso de una línea
 
@@ -541,13 +563,13 @@ class DisposicionRevisionT9Test(TiraMesesBase):
 
     def test_la_tira_queda_pegada_a_lo_de_arriba_y_al_formulario(self):
         w = self.w
-        for tira, tab, previo, form in [
-                (w.tira_capacitaciones, w.tab_capacitaciones, w.card_tot_cap, w.form_box_cap),
-                (w.tira_actividades, w.tab_actividades, w.lbl_act_info, w.form_box_act),
-                (w.tira_cursos_virtuales, w.tab_cursos_virtuales, w.lbl_cv_info, w.form_box_cv)]:
+        for tira, tab, form in [
+                (w.tira_capacitaciones, w.tab_capacitaciones, w.form_box_cap),
+                (w.tira_actividades, w.tab_actividades, w.form_box_act),
+                (w.tira_cursos_virtuales, w.tab_cursos_virtuales, w.form_box_cv)]:
             self.abrir(tab)
             self.assertTrue(tira.isVisible())
-            arriba = tira.mapTo(tab, tira.rect().topLeft()).y() - previo.mapTo(tab, previo.rect().bottomLeft()).y()
+            arriba = tira.mapTo(tab, tira.rect().topLeft()).y()   # T10: las tarjetas KPI y los rótulos ya no están
             abajo = form.mapTo(tab, form.rect().topLeft()).y() - tira.mapTo(tab, tira.rect().bottomLeft()).y()
             self.assertLessEqual(arriba, self.HUECO_MAXIMO, f"hueco sobre la tira de {tab.objectName() or tab}")
             self.assertLessEqual(abajo, self.HUECO_MAXIMO, f"hueco bajo la tira de {tab.objectName() or tab}")
@@ -555,7 +577,7 @@ class DisposicionRevisionT9Test(TiraMesesBase):
     def test_la_tira_ocupa_solo_lo_que_necesita(self):
         self.abrir(self.w.tab_capacitaciones)
         tira = self.w.tira_capacitaciones
-        self.assertLessEqual(tira.height(), tira.sizeHint().height() + 2)
+        self.assertIn(tira.height(), (tira.ALTO, tira.ALTO_DOS_FILAS))
         self.assertEqual(tira.sizePolicy().verticalPolicy(), tira.sizePolicy().Fixed)
 
     def test_combo_de_mes_muestra_el_nombre_completo_en_las_tres_pestanas(self):
@@ -567,7 +589,6 @@ class DisposicionRevisionT9Test(TiraMesesBase):
             mas_largo = max(fm.horizontalAdvance(m) for m in reglas.MESES)
             # el texto cabe con el relleno (10 px a cada lado) y la flecha del combo
             self.assertGreaterEqual(combo.width(), mas_largo + 20 + 20)
-            self.assertGreaterEqual(combo.width(), combo.sizeHint().width())
             for i in range(combo.count()):
                 self.assertGreaterEqual(combo.width(), fm.horizontalAdvance(combo.itemText(i)) + 40)
             self.assertEqual({combo.itemText(i) for i in range(combo.count())},

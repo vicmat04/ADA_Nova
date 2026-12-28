@@ -278,8 +278,8 @@ class PestanaActividadesTest(unittest.TestCase):
                          ["Seleccione…"] + reglas.RESPONSABLE_OPCIONES)
         self.assertEqual(w.combo_act_responsable.currentIndex(), 0)
         self.assertEqual(w.spin_act_part.value(), 5)
-        self.assertEqual(w.spin_act_horas.decimals(), 1)
-        self.assertEqual(w.spin_act_horas.singleStep(), 0.5)
+        self.assertEqual(w.spin_act_horas.decimals(), 0)    # T10 (S12d): horas enteras, de 1 en 1
+        self.assertEqual(w.spin_act_horas.singleStep(), 1)
         self.assertEqual(sorted(self.categorias_combo()), sorted(reglas.CATEGORIAS_ACTIVIDAD))
 
     def test_meses_del_combo_siguen_al_cuatrimestre(self):
