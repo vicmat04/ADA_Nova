@@ -83,6 +83,18 @@ def es_categoria_vigente(tipo: str, nombre: str) -> bool:
     return nombre in lista
 
 
+def normalizar_categoria(valor) -> str:
+    """Categoría como la guarda el Informe: las oficiales 2027 tal cual; el resto, Mayúscula Inicial por palabra.
+
+    Misma regla que `cuatrimestral_supabase_manager._formatear_categoria` (sin leer credenciales ni
+    tocar la red); sin ella «tecnología» y «Tecnología» puntuarían distinto.
+    """
+    texto = str(valor).strip() if valor else ""
+    if texto in CATEGORIAS_CAPACITACION or texto in CATEGORIAS_ACTIVIDAD:
+        return texto
+    return " ".join(palabra.capitalize() for palabra in texto.split())
+
+
 def horas_validas(horas) -> bool:
     try:
         return horas is not None and float(horas) >= HORAS_MINIMAS
