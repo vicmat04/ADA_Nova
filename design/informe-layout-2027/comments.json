@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "b75dqhdr",
+      "file": "01-barra-compacta.html",
+      "selector": "#ft",
+      "excerpt": "＋ Agregar nueva capacitación o curso",
+      "comment": "podemos quitar este título, no es necesario",
+      "createdAt": "2026-12-28T14:16:25.451Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:16:25.471Z",
+      "resolvedAt": "2026-12-28T14:16:44.605Z",
+      "resolution": "Quité el título «＋ Agregar nueva capacitación o curso»; el formulario conserva el nombre solo para lectores de pantalla (aria-label)."
+    },
+    {
+      "id": "looft49y",
+      "file": "01-barra-compacta.html",
+      "selector": "body > div > main > section:nth-of-type(1) > ul > li:nth-of-type(1)",
+      "excerpt": "Sep 36/30 ✓ meta cumplida",
+      "comment": "que al hacer clic en el mes funcione como filtro y filtre los registros en la tabla según el mes elegido, al pasar a otra pestaña este filtro se borra y al volver muestra todo",
+      "createdAt": "2026-12-28T14:22:15.679Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:22:15.698Z",
+      "resolvedAt": "2026-12-28T14:22:55.894Z",
+      "resolution": "Los meses son botones: clic filtra la tabla por ese mes (resaltado + aviso «Filtrado por mes · N registros» con «✕ Mostrar todos»); otro clic en el mismo mes o cambiar de pestaña quita el filtro."
+    },
+    {
+      "id": "hcz6d79o",
+      "file": "01-barra-compacta.html",
+      "selector": "#dur",
+      "excerpt": "",
+      "comment": "el selector de horas debe aumentar o disminuir en número enteros.",
+      "createdAt": "2026-12-28T14:24:34.470Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:24:34.493Z",
+      "resolvedAt": "2026-12-28T14:24:44.193Z",
+      "resolution": "Horas ahora sube y baja de 1 en 1 (enteros), mínimo 1, valor inicial 2."
+    },
+    {
+      "id": "g39fzi4l",
+      "file": "04-cursos-virtuales-a.html",
+      "selector": "#plat",
+      "excerpt": "Seleccione… Capacítate En El Empleo Academia Coca-Cola Pruébate Otra plataforma",
+      "comment": "pasar a la siguiente fila, ampliar nombre del curso, achica participante",
+      "createdAt": "2026-12-28T14:44:44.247Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:44:44.266Z",
+      "resolvedAt": "2026-12-28T14:45:13.630Z",
+      "resolution": "Plataforma pasó a la 2.ª fila (Plataforma · Horas · Participante · AGREGAR); Curso ocupa todo el resto de la 1.ª fila; Participante más angosto (240 px, «Seleccione…»)."
+    },
+    {
+      "id": "fuxed2l7",
+      "file": "04-cursos-virtuales-a.html",
+      "selector": "body > div > main > section:nth-of-type(2) > div:nth-of-type(2)",
+      "excerpt": "Plataforma Seleccione… Capacítate En El Empleo Academia Coca-Cola Pruébate Otra plataforma Horas h Participante Seleccione… Dinamizador Usuario de la Infoplaza ＋ AGREGAR",
+      "comment": "ajustar los botones para que ocupen todo el espacio a lo ancho, el botón + agregar no debe cambiar mucho su tamaño, debe mantener la uniformidad con los de las otras pestañas.",
+      "createdAt": "2026-12-28T14:49:04.943Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:49:04.962Z",
+      "resolvedAt": "2026-12-28T14:49:15.390Z",
+      "resolution": "2.ª fila sin hueco: Plataforma y Participante se reparten el ancho, Horas 150 px y AGREGAR 250 px como en Capacitaciones y Actividades."
+    },
+    {
+      "id": "1amueul4",
+      "file": "03-actividades-a.html",
+      "selector": "body > div > main > section:nth-of-type(1)",
+      "excerpt": "⚠ 41 registros sin mes: complétalos para que sumen Meta: 10 pts/mes = 15 % Sep sin registros Oct sin registros Nov sin registros Dic 6/10 mes actual",
+      "comment": "quiero que aquí también diga el total como en capacitaciones, total de actividades y horas.",
+      "createdAt": "2026-12-28T14:50:52.869Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:50:52.894Z",
+      "resolvedAt": "2026-12-28T14:51:17.488Z",
+      "resolution": "Agregué en la barra los totales como en Capacitaciones: «42 actividades · 96 participantes · 1 h» (participantes ilustrativos; horas solo de registros con duración)."
+    },
+    {
+      "id": "4tjezxgs",
+      "file": "01-barra-compacta.html",
+      "selector": "body > div > main > section:nth-of-type(1) > div:nth-of-type(1)",
+      "excerpt": "31 capacitaciones · 78 participantes · 69 h",
+      "comment": "también se debe reflejar el cambio del filtro, y mostrar los totales del mes si se filta",
+      "createdAt": "2026-12-28T14:52:05.276Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:52:05.300Z",
+      "resolvedAt": "2026-12-28T14:52:36.927Z",
+      "resolution": "Al filtrar, los totales de la barra muestran solo ese mes («Septiembre: 7 capacitaciones · N participantes · N h», resaltados en cian); al quitar el filtro vuelven al total del cuatrimestre."
+    },
+    {
+      "id": "3y204y4k",
+      "file": "03-actividades-a.html",
+      "selector": "body > div > main > section:nth-of-type(1) > div:nth-of-type(1)",
+      "excerpt": "42 actividades · 96 participantes · 1 h",
+      "comment": "aplicar aquí y en cursos virtuales lo que ya hablamos del filtro por favor.",
+      "createdAt": "2026-12-28T14:53:45.799Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:53:45.820Z",
+      "resolvedAt": "2026-12-28T14:54:22.171Z",
+      "resolution": "Actividades y Cursos Virtuales: al filtrar por mes los totales de la barra muestran solo ese mes (resaltados en cian) y vuelven al total al quitar el filtro, igual que en Capacitaciones."
+    },
+    {
+      "id": "37e89bvz",
+      "file": "03-actividades-a.html",
+      "selector": "body > div > main > section:nth-of-type(1) > div:nth-of-type(1) > span",
+      "excerpt": "Octubre:",
+      "comment": "no mostrar el mes en ningugna de las pestañas al palicar el filtro, solo los totales como se muestra de forma globlal",
+      "createdAt": "2026-12-28T14:55:50.958Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:55:50.984Z",
+      "resolvedAt": "2026-12-28T14:56:08.290Z",
+      "resolution": "En las tres pestañas el filtro ya no muestra el nombre del mes ni resalta la caja: solo cambian los números de los totales, con el mismo formato que el total global."
+    },
+    {
+      "id": "cty22ecq",
+      "file": "03-actividades-a.html",
+      "selector": "body > div > main > section:nth-of-type(1) > div:nth-of-type(2)",
+      "excerpt": "⚠ 41 registros sin mes: complétalos para que sumen",
+      "comment": "dar clic aquí filtra los que hay que editrar, ese filta se borra igualmente al cambiar a otra pestaña, este filtro no actúa sobre los totales. lo mismo en todas la pestaña que muestra este texto de registros sin completar. Además no especifiques, que solo diga Registros sin completar. complétalos para que sumen,",
+      "createdAt": "2026-12-28T14:59:02.189Z",
+      "status": "resolved",
+      "sentAt": "2026-12-28T14:59:02.207Z",
+      "resolvedAt": "2026-12-28T14:59:57.429Z",
+      "resolution": "En las 3 pestañas el aviso dice «⚠ Registros sin completar: complétalos para que sumen»; clic muestra solo los registros con «Falta completar» (sin cambiar totales), se quita con otro clic, «Mostrar todos», un mes o cambiando de pestaña."
+    }
+  ]
+}

@@ -10,16 +10,22 @@ sincronización con Supabase y respaldo/restauración cloud post-formateo.
 import os
 import sys
 import re
+import tempfile
+from dataclasses import dataclass
 from datetime import date, datetime
+from math import ceil, floor
+from pathlib import Path
 from typing import Dict, List, Any, Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QEvent
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QDesktopServices
+from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QSize, QPoint, QRect
+from PyQt5.QtGui import (QColor, QFont, QFontMetrics, QDesktopServices, QKeySequence, QPainter, QPixmap,
+                         QPolygon)
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QGroupBox, QMessageBox, QFrame,
-    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar, QAbstractItemView
+    QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar, QAbstractItemView,
+    QGridLayout, QToolButton, QStyledItemDelegate, QStyle, QStyleOptionViewItem
 )
 
 from database_manager import db
@@ -145,7 +151,8 @@ def columnas_actividades(usa_2027: bool) -> List[tuple]:
     cols += [("categoria", "Categoría"), ("actividad", "Otras Actividades / Eventos")]
     if usa_2027:
         cols.append(("responsable", "Responsable"))
-    cols.append(("participantes", "Total Participantes"))
+    # 2027: same short header as Capacitaciones (the long one was clipped); earlier periods unchanged (S9)
+    cols.append(("participantes", "Participantes" if usa_2027 else "Total Participantes"))
     if usa_2027:
         cols += [("horas", "Duración (horas)"), ("puntos", "Puntos meta")]
     cols += [("observaciones", "Observaciones"), ("accion", "Acción")]
@@ -202,8 +209,13 @@ MSG_CV_PARTICIPANTE = "Por favor seleccione quién completó el curso (Usuario d
 TITULO_TAB_CURSOS_VIRTUALES = "Cursos Virtuales"
 AVISO_SOLO_LECTURA = "Informe cerrado: los informes anteriores a septiembre 2026 son de solo lectura."
 
+TEXTO_CANCELAR_EDICION = "CANCELAR"
+
 # Registro completo de cada fila (incluye observaciones, que no tienen columna); va en la celda de mes.
 ROL_CV_REGISTRO = Qt.UserRole + 5
+
+# Celda que pide completar un dato («Falta completar» o categoría anterior): la dibuja DelegadoFaltaCompletar
+ROL_FALTA = Qt.UserRole + 6
 
 
 def columnas_cursos_virtuales() -> List[tuple]:
@@ -334,14 +346,15 @@ def _ancho_texto(textos, px: int = 13, negrita: bool = False) -> int:
     return max(metricas.horizontalAdvance(t) for t in textos)
 
 
-def ancho_combo_meses() -> int:
-    """Ancho del selector «Mes» del formulario: cabe el mes más largo con su relleno (10 px por lado) y la flecha."""
-    return _ancho_texto(metas2027_reglas.MESES, negrita=True) + 20 + 40
-
-
 def ancho_columna_mes() -> int:
     """Ancho de la columna «Mes» de las tablas: cabe «Falta completar» y el mes más largo con el relleno de la celda."""
-    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE]) + 16 + 14
+    return (_ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14
+            + DelegadoFaltaCompletar.ancho_marca())
+
+
+def ancho_columna_falta(minimo: int) -> int:
+    """Ancho de una columna fija de horas: el que ya tenía, o el que pide «Falta completar» (con su punto)."""
+    return max(minimo, _ancho_texto([TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14 + DelegadoFaltaCompletar.ancho_marca())
 
 
 def hoy_actual() -> date:
@@ -371,52 +384,364 @@ class InformeCuatrimestralTiraMesesThread(QThread):
         self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, datos, error)
 
 
+# ---------------------------------------------------------------------------
+# Barra compacta (T10, S12): totales, aviso, meta e indicadores por mes
+# ---------------------------------------------------------------------------
+TEXTO_AVISO_INCOMPLETOS = "⚠ Registros sin completar: complétalos para que sumen"
+TEXTO_MOSTRAR_TODOS = "✕ Mostrar todos"
+CLAVES_PESTANA = ("capacitaciones", "actividades", "virtuales")
+FILTRO_INCOMPLETOS = ("incompletos",)
+
+_NOMBRES_TOTALES = {"capacitaciones": ("capacitación", "capacitaciones"),
+                    "actividades": ("actividad", "actividades"),
+                    "virtuales": ("curso", "cursos")}
+
+
+def _numero(valor, por_defecto: Optional[float] = 0.0) -> Optional[float]:
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        return por_defecto
+
+
+def formato_horas(horas: float) -> str:
+    """Horas con un decimal como máximo y sin «.0» si son enteras (69, 6.5)."""
+    redondeado = floor(float(horas) * 10 + 0.5) / 10
+    return str(int(redondeado)) if redondeado == int(redondeado) else str(redondeado)
+
+
+def partes_totales(clave: str, registros: List[Dict[str, Any]]) -> List[tuple]:
+    """[(número, etiqueta)] de los totales de la barra: «31 capacitaciones · 78 participantes · 69 h».
+
+    Las horas suman solo los registros que traen duración; los cursos virtuales no llevan participantes.
+    """
+    cantidad = len(registros)
+    singular, plural = _NOMBRES_TOTALES[clave]
+    partes = [(str(cantidad), singular if cantidad == 1 else plural)]
+    if clave != "virtuales":
+        partes.append((str(sum(int(_numero(r.get("participantes"))) for r in registros)), "participantes"))
+    partes.append((formato_horas(sum(_numero(r.get("horas")) for r in registros)), "h"))
+    return partes
+
+
+def texto_meta_barra(clave: str) -> str:
+    comp = metas2027_reglas.COMPROMISOS[clave]
+    return f"Meta: {comp.meta} pts/mes = {comp.valor} %"
+
+
+def registro_incompleto(clave: str, registro: Dict[str, Any]) -> bool:
+    """True si al registro le falta un dato que la tabla marca «Falta completar» o no trae mes.
+
+    Una categoría anterior no cuenta: el registro suma sus puntos igual.
+    """
+    if metas2027_reglas.nombre_mes(registro.get("mes")) is None:
+        return True
+
+    def vacio(campo: str) -> bool:
+        return not str(registro.get(campo) or "").strip()
+
+    sin_horas = _numero(registro.get("horas"), None) is None
+    if clave == "capacitaciones":
+        return vacio("imparte")
+    if clave == "actividades":
+        return vacio("responsable") or sin_horas
+    return vacio("plataforma") or vacio("participante") or sin_horas
+
+
+@dataclass(frozen=True)
+class IndicadorMes:
+    """Un mes de la barra: puntos contra la meta del compromiso y si se puede usar como filtro."""
+    anio: int
+    mes: int
+    nombre: str
+    abreviatura: str
+    actual: bool
+    estado: str             # ok | vacio
+    puntos: Optional[int]
+    meta: int
+    progreso: float         # 0..1 para la barra fina
+    filtrable: bool
+    porcentaje: str = ""
+
+    @property
+    def cumplida(self) -> bool:
+        return self.estado == "ok" and self.puntos is not None and self.puntos >= self.meta
+
+    @property
+    def texto_puntos(self) -> str:
+        return f"{self.puntos}/{self.meta}" if self.estado == "ok" else "sin registros"
+
+    @property
+    def tooltip(self) -> str:
+        if self.estado != "ok":
+            base = f"{self.nombre}: sin registros"
+        else:
+            base = f"{self.nombre}: {self.puntos} de {self.meta} pts"
+            base += " · meta cumplida" if self.cumplida else f" · {self.porcentaje}"
+        return base + (" — clic para ver solo este mes" if self.filtrable
+                       else " — es de otro cuatrimestre: ábrelo para filtrarlo")
+
+
+def indicador_mes(anio: int, mes: int, clave: str, estado: str, puntos: Optional[int],
+                  hoy: date, filtrable: bool) -> IndicadorMes:
+    comp = metas2027_reglas.COMPROMISOS[clave]
+    nombre = metas2027_reglas.MESES[mes - 1]
+    actual = (anio, mes) == (hoy.year, hoy.month)
+    if estado != "ok":
+        return IndicadorMes(anio, mes, nombre, nombre[:3], actual, "vacio", None, comp.meta, 0.0, filtrable)
+    pts = int(puntos or 0)
+    pct = f"{metas2027_reglas.porcentaje(pts, comp.meta, comp.valor):.1f} % de {comp.valor} %"
+    return IndicadorMes(anio, mes, nombre, nombre[:3], actual, "ok", pts, comp.meta,
+                        min(max(pts, 0) / comp.meta, 1.0), filtrable, pct)
+
+
+def _paleta(dark: bool) -> Dict[str, str]:
+    """Colores de la barra compacta y su chip de filtro en cada tema."""
+    if dark:
+        return dict(barra="#243247", borde="#334155", texto="#f8fafc", mute="#94a3b8", cian="#38bdf8",
+                    ok="#34d399", aviso="#fbbf24", pista="#3b4b66", actual_bg="#0f2f45", sel_bg="#123a55",
+                    hover_bg="#1b2a45", hover_borde="#3b4e72", aviso_hover="#2e2714", aviso_hover_borde="#6b5520",
+                    aviso_on="#3a2f12", tag_texto="#06283b")
+    return dict(barra="#f1f5f9", borde="#cbd5e1", texto="#0f172a", mute="#475569", cian="#0284c7",
+                ok="#059669", aviso="#b45309", pista="#cbd5e1", actual_bg="#e0f2fe", sel_bg="#bae6fd",
+                hover_bg="#e2e8f0", hover_borde="#94a3b8", aviso_hover="#fef3c7", aviso_hover_borde="#fcd34d",
+                aviso_on="#fde68a", tag_texto="#ffffff")
+
+
+def _ruta_flecha(direccion: str, color: str) -> Optional[str]:
+    """PNG de una flecha (arriba/abajo) del color dado para los selectores numéricos; None si no se puede crear.
+
+    Qt no dibuja bien las flechas de un QSpinBox con borde propio, así que se generan una sola vez en la
+    carpeta temporal del sistema y el estilo las usa con `image: url(...)`.
+    """
+    try:
+        ruta = Path(tempfile.gettempdir()) / "ada_nova_ui" / f"flecha_{direccion}_{color.lstrip('#')}.png"
+        if not ruta.exists():
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            pixmap = QPixmap(12, 8)
+            pixmap.fill(Qt.transparent)
+            pintor = QPainter(pixmap)
+            pintor.setRenderHint(QPainter.Antialiasing)
+            pintor.setPen(Qt.NoPen)
+            pintor.setBrush(QColor(color))
+            puntos = ([QPoint(1, 6), QPoint(11, 6), QPoint(6, 1)] if direccion == "arriba"
+                      else [QPoint(1, 2), QPoint(11, 2), QPoint(6, 7)])
+            pintor.drawPolygon(QPolygon(puntos))
+            pintor.end()
+            if not pixmap.save(str(ruta)):
+                return None
+        return ruta.as_posix()
+    except Exception:
+        return None
+
+
+def estilo_flecha_combo(color: str) -> str:
+    """Flecha ▾ de los QComboBox con borde propio; vacío si no hay imagen (queda el estilo nativo)."""
+    abajo = _ruta_flecha("abajo", color)
+    if not abajo:
+        return ""
+    return f"""
+        QComboBox {{ padding-right: 30px; }}
+        QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 28px;
+                               border: none; background: transparent; }}
+        QComboBox::down-arrow {{ image: url({abajo}); width: 12px; height: 8px; }}
+    """
+
+
+def estilo_flechas_spin(color: str, borde: str) -> str:
+    """Estilo de los botones ▲▼ de QSpinBox/QDoubleSpinBox; vacío si no hay imágenes (queda el estilo nativo)."""
+    arriba, abajo = _ruta_flecha("arriba", color), _ruta_flecha("abajo", color)
+    if not arriba or not abajo:
+        return ""
+    return f"""
+        QSpinBox, QDoubleSpinBox {{ padding-right: 30px; }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button {{
+            subcontrol-origin: border; subcontrol-position: top right; width: 26px;
+            border: none; border-left: 1px solid {borde}; border-top-right-radius: 7px; background: transparent;
+        }}
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+            subcontrol-origin: border; subcontrol-position: bottom right; width: 26px;
+            border: none; border-left: 1px solid {borde}; border-bottom-right-radius: 7px; background: transparent;
+        }}
+        QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: rgba(148, 163, 184, 0.25); }}
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({arriba}); width: 12px; height: 8px; }}
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({abajo}); width: 12px; height: 8px; }}
+    """
+
+
+def color_falta_completar(oscuro: bool) -> QColor:
+    """Ámbar de aviso de las celdas «Falta completar» (el de las maquetas); en claro, uno más oscuro que cumple AA."""
+    return QColor("#fbbf24") if oscuro else QColor("#b45309")
+
+
+class DelegadoFaltaCompletar(QStyledItemDelegate):
+    """Dibuja en ámbar, con un punto ● delante, las celdas marcadas con ROL_FALTA; el resto, como siempre.
+
+    Causa de que el color no se viera: la hoja de estilos de las tablas fija `QTableWidget::item { color }`, que
+    en Qt pisa el `setForeground` de cada celda. Aquí el color se resuelve al pintar según el tema vigente
+    (`oscuro`), así que también sigue los cambios de tema sin volver a dibujar las tablas.
+    """
+
+    PADDING_X = 8        # el de `QTableWidget::item { padding: 6px 8px }`
+    PX_MARCA = 9         # tamaño del punto, como en las maquetas
+    SEPARACION = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.oscuro = False
+
+    @classmethod
+    def ancho_marca(cls, fuente: Optional[QFont] = None) -> int:
+        """Ancho que ocupa el punto con su separación."""
+        marca = QFont(fuente or QApplication.font())
+        marca.setPixelSize(cls.PX_MARCA)
+        return QFontMetrics(marca).horizontalAdvance("●") + cls.SEPARACION
+
+    def sizeHint(self, option, index):
+        tam = super().sizeHint(option, index)
+        if index.data(ROL_FALTA):
+            tam.setWidth(tam.width() + self.ancho_marca(option.font))
+        return tam
+
+    def paint(self, painter, option, index):
+        if not index.data(ROL_FALTA):
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        texto = opt.text
+        opt.text = ""
+        widget = opt.widget
+        estilo = widget.style() if widget is not None else QApplication.style()
+        estilo.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)   # fondo, selección y filete de la fila
+
+        rect = opt.rect.adjusted(self.PADDING_X, 0, -self.PADDING_X, 0)
+        fuente = QFont(opt.font)
+        metricas = QFontMetrics(fuente)
+        ancho_marca = self.ancho_marca(fuente)
+        texto = metricas.elidedText(texto, Qt.ElideRight, max(rect.width() - ancho_marca, 0))
+        total = ancho_marca + metricas.horizontalAdvance(texto)
+        alineacion = int(opt.displayAlignment)
+        if alineacion & Qt.AlignHCenter:
+            x = rect.left() + max((rect.width() - total) // 2, 0)
+        elif alineacion & Qt.AlignRight:
+            x = rect.right() - total + 1
+        else:
+            x = rect.left()
+        painter.save()
+        painter.setPen(color_falta_completar(self.oscuro))
+        marca = QFont(fuente)
+        marca.setPixelSize(self.PX_MARCA)
+        painter.setFont(marca)
+        painter.drawText(QRect(x, rect.top(), ancho_marca, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, "●")
+        painter.setFont(fuente)
+        painter.drawText(QRect(x + ancho_marca, rect.top(), rect.right() - x - ancho_marca + 1, rect.height()),
+                         Qt.AlignLeft | Qt.AlignVCenter, texto)
+        painter.restore()
+
+
+class SpinHorasEnteras(QDoubleSpinBox):
+    """Horas de los formularios: las flechas suben y bajan de 1 en 1, sin decimales.
+
+    Con `usar_minimo_uno(True)` (reglas 2027) las flechas no bajan de 1 h y 0 se muestra «—» (sin duración:
+    hay que escribirla). Un valor ya guardado con fracción (1.5) se conserva tal cual al editar el registro
+    y pasa al entero siguiente o anterior recién al tocar las flechas: nunca se redondea sin avisar.
+    """
+
+    def __init__(self, parent=None, maximo: int = 500):
+        super().__init__(parent)
+        self._minimo_uno = False
+        self.setDecimals(0)
+        self.setRange(0, maximo)
+        self.setSingleStep(1)
+
+    def usar_minimo_uno(self, activo: bool):
+        self._minimo_uno = bool(activo)
+        self.setSpecialValueText("—" if activo else "")
+        self.setSuffix(" h" if activo else "")
+
+    def setValue(self, valor):
+        valor = _numero(valor)
+        tiene_fraccion = abs(valor - round(valor)) > 1e-9
+        decimales = 1 if tiene_fraccion else 0
+        if self.decimals() != decimales:
+            self.setDecimals(decimales)
+        super().setValue(valor)
+
+    def stepBy(self, pasos: int):
+        actual = self.value()
+        if abs(actual - round(actual)) > 1e-9:
+            # de 1.5: «subir» es 2 y «bajar» es 1 (el entero más cercano en esa dirección)
+            base = ceil(actual) if pasos > 0 else floor(actual)
+            destino = base + (pasos - 1 if pasos > 0 else pasos + 1)
+        else:
+            destino = actual + pasos
+        if self._minimo_uno and pasos < 0 and actual >= 1:
+            destino = max(destino, 1)
+        self.setValue(max(destino, 0))
+
+
 class TarjetaMesWidget(QFrame):
-    """Tarjeta de un mes en la tira: nombre, puntos / meta, % del compromiso y barra de avance."""
-    COLOR_ACTUAL = "#0ea5e9"
-    ALTO = 104
+    """Indicador compacto de un mes en la barra: abreviatura, puntos/meta, ✓ si cumple y barra fina."""
+    clicked = pyqtSignal(int, int)      # año, mes
+    ANCHO = (128, 148)
+    ANCHO_ACTUAL = (190, 210)
 
     def __init__(self, parent=None, is_dark=False):
         super().__init__(parent)
         self.setObjectName("TarjetaMes")
         self._dark = is_dark
-        self._actual = False
-        self.setFixedHeight(self.ALTO)
+        self._indicador = None
+        self._pulsado = False
+        self._atenuada = False
+        self.seleccionada = False
+        self.setFocusPolicy(Qt.StrongFocus)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(3)
+        lay.setContentsMargins(10, 6, 10, 7)
+        lay.setSpacing(4)
         fila = QHBoxLayout()
         fila.setSpacing(6)
         self.lbl_mes = QLabel()
+        self.lbl_puntos = QLabel()
+        self.lbl_ok = QLabel("✓")
         self.chip_actual = QLabel("mes actual")
-        self.chip_actual.setStyleSheet(
-            f"background: {self.COLOR_ACTUAL}; color: white; font-size: 10px; font-weight: bold; "
-            "border-radius: 7px; padding: 1px 7px;")
+        self.lbl_ok.setVisible(False)
         self.chip_actual.setVisible(False)
         fila.addWidget(self.lbl_mes)
+        fila.addWidget(self.lbl_puntos)
         fila.addStretch(1)
+        fila.addWidget(self.lbl_ok)
         fila.addWidget(self.chip_actual)
-        self.lbl_puntos = QLabel()
-        self.lbl_pct = QLabel()
         self.barra = QProgressBar()
         self.barra.setRange(0, 1000)
         self.barra.setTextVisible(False)
-        self.barra.setFixedHeight(6)
+        self.barra.setFixedHeight(4)
         lay.addLayout(fila)
-        lay.addWidget(self.lbl_puntos)
-        lay.addWidget(self.lbl_pct)
         lay.addWidget(self.barra)
         self._aplicar_estilo()
 
-    def actualizar(self, t, titulo: str):
-        self.lbl_mes.setText(titulo)
-        self.lbl_puntos.setText(t.linea_puntos)
-        self.lbl_pct.setText(t.linea_pct)
-        self.barra.setValue(int(round(t.progreso * 1000)))
-        self.chip_actual.setVisible(t.actual)
-        self.setToolTip(f"{t.nombre} {t.anio}")
-        if t.actual != self._actual:
-            self._actual = t.actual
+    def actualizar(self, indicador: IndicadorMes):
+        self._indicador = indicador
+        self.lbl_mes.setText(indicador.abreviatura)
+        self.lbl_puntos.setText(indicador.texto_puntos)
+        self.lbl_ok.setVisible(indicador.cumplida)
+        self.chip_actual.setVisible(indicador.actual)
+        self.barra.setValue(int(round(indicador.progreso * 1000)))
+        minimo, maximo = self.ANCHO_ACTUAL if indicador.actual else self.ANCHO
+        self.setMinimumWidth(minimo)
+        self.setMaximumWidth(maximo)
+        self.setToolTip(indicador.tooltip)
+        self.setCursor(Qt.PointingHandCursor if indicador.filtrable else Qt.ArrowCursor)
+        self._aplicar_estilo()
+
+    @property
+    def indicador(self) -> Optional[IndicadorMes]:
+        return self._indicador
+
+    def set_filtro(self, seleccionada: bool, atenuada: bool):
+        if (seleccionada, atenuada) != (self.seleccionada, self._atenuada):
+            self.seleccionada, self._atenuada = seleccionada, atenuada
             self._aplicar_estilo()
 
     def set_dark(self, dark: bool):
@@ -424,30 +749,79 @@ class TarjetaMesWidget(QFrame):
             self._dark = dark
             self._aplicar_estilo()
 
+    def click(self):
+        if self._indicador is not None and self._indicador.filtrable:
+            self.clicked.emit(self._indicador.anio, self._indicador.mes)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._pulsado = True
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pulsado, self._pulsado = self._pulsado, False
+        if pulsado and event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self.click()
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.InsertParagraphSeparator) or event.text() in ("\r", "\n", " "):
+            self.click()
+        else:
+            super().keyPressEvent(event)
+
     def _aplicar_estilo(self):
-        dark = self._dark
-        fondo = "#1e293b" if dark else "#f1f5f9"
-        borde = self.COLOR_ACTUAL if self._actual else ("#334155" if dark else "#cbd5e1")
-        grosor = 2 if self._actual else 1
-        principal = "#f8fafc" if dark else "#0f172a"
-        secundario = "#94a3b8" if dark else "#64748b"
-        pista = "#334155" if dark else "#e2e8f0"
+        c = _paleta(self._dark)
+        ind = self._indicador
+        actual = bool(ind and ind.actual)
+        vacio = bool(ind and ind.estado != "ok")
+        if self.seleccionada:
+            fondo, borde, grosor = c["sel_bg"], c["cian"], 2
+        elif actual:
+            fondo, borde, grosor = c["actual_bg"], c["cian"], 1
+        else:
+            fondo, borde, grosor = "transparent", "transparent", 1
+        hover = (f"QFrame#TarjetaMes:hover {{ background-color: {c['hover_bg']}; border-color: {c['hover_borde']}; }}"
+                 if ind is not None and ind.filtrable and not (self.seleccionada or actual) else "")
+        texto = c["mute"] if (vacio or self._atenuada) else c["texto"]
+        barra_color = c["ok"] if (ind is not None and ind.cumplida) else c["cian"]
+        ajuste = grosor - 1
+        self.layout().setContentsMargins(10 - ajuste, 6 - ajuste, 10 - ajuste, 7 - ajuste)
         self.setStyleSheet(f"""
-            QFrame#TarjetaMes {{ background-color: {fondo}; border: {grosor}px solid {borde}; border-radius: 10px; }}
-            QFrame#TarjetaMes QLabel {{ background: transparent; border: none; color: {secundario}; font-size: 12px; }}
-            QFrame#TarjetaMes QProgressBar {{ background: {pista}; border: none; border-radius: 3px; }}
-            QFrame#TarjetaMes QProgressBar::chunk {{ background: #0284c7; border-radius: 3px; }}
+            QFrame#TarjetaMes {{ background-color: {fondo}; border: {grosor}px solid {borde}; border-radius: 8px; }}
+            {hover}
+            QFrame#TarjetaMes QLabel {{ background: transparent; border: none; }}
+            QFrame#TarjetaMes QProgressBar {{ background: {c['pista']}; border: none; border-radius: 2px; }}
+            QFrame#TarjetaMes QProgressBar::chunk {{ background: {barra_color}; border-radius: 2px; }}
         """)
-        self.lbl_mes.setStyleSheet(f"color: {principal}; font-size: 13px; font-weight: bold;")
-        self.lbl_puntos.setStyleSheet(f"color: {principal}; font-size: 15px; font-weight: bold;")
+        self.lbl_mes.setStyleSheet(f"color: {texto}; font-size: 14px; font-weight: 600;")
+        self.lbl_puntos.setStyleSheet(f"color: {c['mute']}; font-size: 13px;")
+        self.lbl_ok.setStyleSheet(f"color: {c['ok']}; font-size: 14px; font-weight: 800;")
+        self.chip_actual.setStyleSheet(
+            f"background: {c['cian']}; color: {c['tag_texto']}; font-size: 12px; font-weight: bold; "
+            "border-radius: 9px; padding: 0px 7px;")
 
 
 class TiraMesesWidget(QFrame):
-    """Tira horizontal de tarjetas por mes (Metas 2027): se ven 4 a lo ancho y el resto se desplaza."""
-    VISIBLES = 4
-    ESPACIO = 10
+    """Barra compacta de cada pestaña (Metas 2027): totales, aviso de registros sin completar, meta y meses.
 
-    ALTO_BARRA = 18     # alto que se reserva a la barra de desplazamiento cuando hay más de 4 meses
+    Los meses son botones de filtro (`mes_clicado`) y el aviso también (`aviso_clicado`). Si no cabe en una
+    fila, los totales y el aviso quedan arriba y la meta con los meses pasan a una segunda fila.
+    Se ven 4 meses a la vez (el último es el mes actual); con más, las flechas ‹ › los recorren.
+    """
+    VISIBLES = 4
+    ESPACIO = 8
+    ALTO = 52
+    ALTO_DOS_FILAS = 96
+    SEPARACION = 18
+    MARGEN_X = (18, 12)
+
+    mes_clicado = pyqtSignal(int, int)
+    aviso_clicado = pyqtSignal()
 
     def __init__(self, parent=None, is_dark=False):
         super().__init__(parent)
@@ -455,115 +829,244 @@ class TiraMesesWidget(QFrame):
         self._dark = is_dark
         self._claves = []
         self._tarjetas = []
-        self._pendiente_final = False
-        # la tira ocupa solo lo que necesita: si no, el diseño le reparte el espacio sobrante en vertical
+        self._desde = 0
+        self._partes = []
+        self._completo = True
+        self._hay_incompletos = False
+        self.dos_filas = False
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setFixedHeight(self.ALTO)
+        self.setMinimumWidth(480)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        self.lbl_totales = QLabel()
+        self.lbl_totales.setTextFormat(Qt.RichText)
+        self.btn_aviso = QPushButton(TEXTO_AVISO_INCOMPLETOS)
+        self.btn_aviso.setObjectName("AvisoIncompletos")
+        self.btn_aviso.setCheckable(True)
+        self.btn_aviso.setCursor(Qt.PointingHandCursor)
+        self.btn_aviso.setToolTip("Clic para ver solo los registros que faltan completar")
+        self.btn_aviso.setVisible(False)
+        self.btn_aviso.clicked.connect(lambda _=False: self.aviso_clicado.emit())
+        self.lbl_meta = QLabel()
 
-        self.scroll = QScrollArea()
-        self.scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + 2)
-        self.contenedor = QWidget()
-        self.contenedor.setObjectName("TiraContenedor")
-        self._fila = QHBoxLayout(self.contenedor)
-        self._fila.setContentsMargins(0, 0, 0, 0)
-        self._fila.setSpacing(self.ESPACIO)
-        self._fila.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        self.scroll.setWidget(self.contenedor)
-        self.scroll.viewport().installEventFilter(self)
-        lay.addWidget(self.scroll)
-        self.lbl_aviso = QLabel()
-        self.lbl_aviso.setWordWrap(False)
-        self.lbl_aviso.setVisible(False)
-        lay.addWidget(self.lbl_aviso)
+        self.caja_meses = QWidget()
+        self.caja_meses.setObjectName("CajaMeses")
+        self._fila_meses = QHBoxLayout(self.caja_meses)
+        self._fila_meses.setContentsMargins(0, 0, 0, 0)
+        self._fila_meses.setSpacing(self.ESPACIO)
+        self.btn_anterior = QToolButton()
+        self.btn_anterior.setText("‹")
+        self.btn_anterior.setToolTip("Meses anteriores")
+        self.btn_siguiente = QToolButton()
+        self.btn_siguiente.setText("›")
+        self.btn_siguiente.setToolTip("Meses siguientes")
+        for boton, paso in ((self.btn_anterior, -1), (self.btn_siguiente, 1)):
+            boton.setCursor(Qt.PointingHandCursor)
+            boton.setAutoRaise(True)
+            boton.setVisible(False)
+            boton.clicked.connect(lambda _=False, p=paso: self._desplazar(p))
+        self._fila_meses.addWidget(self.btn_anterior)
+        self._fila_meses.addWidget(self.btn_siguiente)
+
+        self._columna = QVBoxLayout(self)
+        self._columna.setSpacing(4)
+        self._fila_a = QHBoxLayout()
+        self._fila_b = QHBoxLayout()
+        for fila in (self._fila_a, self._fila_b):
+            fila.setContentsMargins(0, 0, 0, 0)
+            fila.setSpacing(self.SEPARACION)
+            self._columna.addLayout(fila)
+        self._componer()
         self._aplicar_estilo()
 
-    @staticmethod
-    def ancho_tarjeta(ancho_visible: int, visibles: int = 4, espacio: int = 10) -> int:
-        """Ancho de cada tarjeta para que `visibles` llenen el ancho visible."""
-        return max(110, (ancho_visible - (visibles - 1) * espacio) // visibles)
+    # --- contenido ---
 
     def tarjetas(self) -> list:
         return list(self._tarjetas)
 
-    @staticmethod
-    def texto_aviso_sin_mes(cantidad: int) -> str:
-        if cantidad == 1:
-            return "1 registro sin mes: complétalo para que sume"
-        return f"{cantidad} registros sin mes: complétalos para que sumen"
+    def totales_texto(self) -> str:
+        return " · ".join(f"{numero} {etiqueta}" for numero, etiqueta in self._partes)
 
-    def set_sin_mes(self, cantidad: int):
-        """Aviso de una línea con los registros sin mes (no suman en ningún mes); oculto si no hay."""
-        self.lbl_aviso.setVisible(cantidad > 0)
-        if cantidad > 0:
-            self.lbl_aviso.setText(self.texto_aviso_sin_mes(cantidad))
+    def set_totales(self, partes: List[tuple], tooltip: str = ""):
+        self._partes = list(partes)
+        self.lbl_totales.setToolTip(tooltip)
+        self._pintar_totales()
+        self._ajustar()
 
-    def set_tarjetas(self, tarjetas: list):
-        claves = [(t.anio, t.mes) for t in tarjetas]
-        self.scroll.setFixedHeight(TarjetaMesWidget.ALTO + (self.ALTO_BARRA if len(tarjetas) > self.VISIBLES else 2))
+    def set_meta(self, texto: str):
+        self.lbl_meta.setText(texto)
+        self._ajustar()
+
+    def set_incompletos(self, hay: bool):
+        """Muestra el aviso de registros sin completar (el texto es siempre el mismo)."""
+        self._hay_incompletos = bool(hay)
+        self.btn_aviso.setVisible(self._hay_incompletos and self._completo)
+        self._ajustar()
+
+    def set_resumen_completo(self, completo: bool):
+        """Con False (informes anteriores a septiembre 2026) solo quedan los totales."""
+        self._completo = bool(completo)
+        self.btn_aviso.setVisible(self._hay_incompletos and self._completo)
+        self.lbl_meta.setVisible(self._completo)
+        self.caja_meses.setVisible(self._completo)
+        self._ajustar()
+
+    def set_filtro(self, filtro):
+        """Marca el mes elegido (los demás se atenúan) o el aviso, según el filtro activo."""
+        mes = filtro if (filtro and filtro[0] == "mes") else None
+        for w in self._tarjetas:
+            ind = w.indicador
+            elegido = mes is not None and ind is not None and (ind.anio, ind.mes) == (mes[1], mes[2])
+            w.set_filtro(elegido, mes is not None and not elegido)
+        self.btn_aviso.setChecked(filtro == FILTRO_INCOMPLETOS)
+
+    def set_indicadores(self, indicadores: List[IndicadorMes]):
+        claves = [(i.anio, i.mes) for i in indicadores]
         if claves != self._claves:
             for w in self._tarjetas:
-                self._fila.removeWidget(w)
+                self._fila_meses.removeWidget(w)
                 w.setParent(None)
                 w.deleteLater()
-            self._tarjetas = [TarjetaMesWidget(self.contenedor, self._dark) for _ in tarjetas]
-            for w in self._tarjetas:
-                self._fila.addWidget(w)
+            self._tarjetas = []
+            for _ in indicadores:
+                w = TarjetaMesWidget(self.caja_meses, self._dark)
+                w.clicked.connect(self.mes_clicado.emit)
+                self._tarjetas.append(w)
+            for pos, w in enumerate(self._tarjetas):
+                self._fila_meses.insertWidget(1 + pos, w)
             self._claves = claves
-            self._pendiente_final = True
-        for w, t in zip(self._tarjetas, tarjetas):
-            w.actualizar(t, t.nombre)
-        self._aplicar_anchos()
-        if self._pendiente_final:
-            QTimer.singleShot(0, self._ir_al_final)
+            self._desde = max(0, len(indicadores) - self.VISIBLES)   # abre en el mes actual (el último)
+        for w, ind in zip(self._tarjetas, indicadores):
+            w.actualizar(ind)
+        self._mostrar_ventana()
+        self._ajustar()
+
+    def _desplazar(self, paso: int):
+        self._desde = min(max(self._desde + paso, 0), max(0, len(self._tarjetas) - self.VISIBLES))
+        self._mostrar_ventana()
+        self._ajustar()
+
+    def _mostrar_ventana(self):
+        n = len(self._tarjetas)
+        for pos, w in enumerate(self._tarjetas):
+            w.setVisible(self._desde <= pos < self._desde + self.VISIBLES)
+        self.btn_anterior.setVisible(n > self.VISIBLES)
+        self.btn_siguiente.setVisible(n > self.VISIBLES)
+        self.btn_anterior.setEnabled(self._desde > 0)
+        self.btn_siguiente.setEnabled(self._desde < n - self.VISIBLES)
+
+    # --- disposición ---
+
+    def _componer(self):
+        """Una fila con todo, o dos: totales y aviso arriba; meta y meses abajo, a la derecha."""
+        for fila in (self._fila_a, self._fila_b):
+            while fila.count():
+                fila.takeAt(0)
+        self._fila_a.addWidget(self.lbl_totales, 0, Qt.AlignVCenter)
+        self._fila_a.addWidget(self.btn_aviso, 0, Qt.AlignVCenter)
+        self._fila_a.addStretch(1)
+        destino = self._fila_b if self.dos_filas else self._fila_a
+        if self.dos_filas:
+            destino.addStretch(1)
+        destino.addWidget(self.lbl_meta, 0, Qt.AlignVCenter)
+        destino.addWidget(self.caja_meses, 0, Qt.AlignVCenter)
+        margen_v = 6 if self.dos_filas else 0
+        self._columna.setContentsMargins(self.MARGEN_X[0], margen_v, self.MARGEN_X[1], margen_v)
+        self.setFixedHeight(self.ALTO_DOS_FILAS if self.dos_filas else self.ALTO)
+
+    def _ancho_necesario(self) -> int:
+        """Ancho que pide la barra en una sola fila (los meses en su ancho mínimo, que luego crecen)."""
+        pedidos = [self.lbl_totales.sizeHint().width()]
+        if not self.btn_aviso.isHidden():
+            pedidos.append(self.btn_aviso.sizeHint().width())
+        if self._completo:
+            pedidos.append(self.lbl_meta.sizeHint().width())
+            visibles = [w for w in self._tarjetas if not w.isHidden()]
+            if visibles:
+                ancho = sum(w.minimumWidth() for w in visibles) + self.ESPACIO * (len(visibles) - 1)
+                if len(self._tarjetas) > self.VISIBLES:
+                    ancho += 2 * (self.btn_anterior.sizeHint().width() + self.ESPACIO)
+                pedidos.append(ancho)
+        return sum(pedidos) + self.SEPARACION * (len(pedidos) - 1) + sum(self.MARGEN_X)
+
+    def _ajustar(self):
+        dos = self._completo and self.width() > 0 and self.width() < self._ancho_necesario()
+        if dos != self.dos_filas:
+            self.dos_filas = dos
+            self._componer()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._ajustar()
+
+    def minimumSizeHint(self):
+        return QSize(self.minimumWidth(), self.height())
+
+    # --- tema ---
 
     def set_dark(self, dark: bool):
         self._dark = dark
         for w in self._tarjetas:
             w.set_dark(dark)
         self._aplicar_estilo()
+        self._pintar_totales()
+
+    def _pintar_totales(self):
+        c = _paleta(self._dark)
+        sep = f'<span style="color:{c["mute"]}"> · </span>'
+        self.lbl_totales.setText(sep.join(
+            f'<span style="color:{c["cian"]}; font-size:21px; font-weight:700">{numero}</span> {etiqueta}'
+            for numero, etiqueta in self._partes))
 
     def _aplicar_estilo(self):
-        aviso = "#fbbf24" if self._dark else "#b45309"
-        self.lbl_aviso.setStyleSheet(f"color: {aviso}; font-size: 12px;")
-        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }"
-                                  "QWidget#TiraContenedor { background: transparent; }")
-        self.scroll.viewport().setAutoFillBackground(False)
+        c = _paleta(self._dark)
+        self.setStyleSheet(f"QFrame#TiraMeses {{ background-color: {c['barra']}; border: 1px solid {c['borde']}; "
+                           "border-radius: 10px; }")
+        self.lbl_totales.setStyleSheet(f"color: {c['mute']}; font-size: 14px; background: transparent; border: none;")
+        self.lbl_meta.setStyleSheet(f"color: {c['mute']}; font-size: 13px; background: transparent; border: none;")
+        self.caja_meses.setStyleSheet("QWidget#CajaMeses { background: transparent; border: none; }")
+        self.btn_aviso.setStyleSheet(f"""
+            QPushButton#AvisoIncompletos {{ color: {c['aviso']}; font-size: 14px; font-weight: 600;
+                background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 3px 9px; }}
+            QPushButton#AvisoIncompletos:hover {{ background-color: {c['aviso_hover']}; border-color: {c['aviso_hover_borde']}; }}
+            QPushButton#AvisoIncompletos:checked {{ background-color: {c['aviso_on']}; border-color: {c['aviso']}; }}
+        """)
+        flecha = (f"QToolButton {{ color: {c['cian']}; font-size: 18px; font-weight: bold; border: none; "
+                  f"background: transparent; padding: 0px 4px; }} QToolButton:disabled {{ color: {c['pista']}; }}")
+        self.btn_anterior.setStyleSheet(flecha)
+        self.btn_siguiente.setStyleSheet(flecha)
 
-    def _aplicar_anchos(self):
-        ancho = self.ancho_tarjeta(self.scroll.viewport().width(), self.VISIBLES, self.ESPACIO)
-        for w in self._tarjetas:
-            w.setFixedWidth(ancho)
 
-    def _ir_al_final(self):
-        """Deja a la vista el último mes (el actual); espera a que la tira esté visible."""
-        if not self._pendiente_final or not self.isVisible():
-            return
-        self._aplicar_anchos()
-        self._fila.activate()
-        barra = self.scroll.horizontalScrollBar()
-        barra.setValue(barra.maximum())
-        self._pendiente_final = False
+class ChipFiltroWidget(QWidget):
+    """Línea bajo el formulario mientras hay un filtro: qué se muestra, cuántos registros y «✕ Mostrar todos»."""
 
-    def eventFilter(self, obj, event):
-        if obj is self.scroll.viewport() and event.type() == QEvent.Resize:
-            self._aplicar_anchos()
-            if self._pendiente_final:
-                QTimer.singleShot(0, self._ir_al_final)
-        return super().eventFilter(obj, event)
+    def __init__(self, parent=None, is_dark=False):
+        super().__init__(parent)
+        self._dark = is_dark
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setSpacing(10)
+        self.lbl_texto = QLabel()
+        self.btn_limpiar = QPushButton(TEXTO_MOSTRAR_TODOS)
+        self.btn_limpiar.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self.lbl_texto)
+        lay.addWidget(self.btn_limpiar)
+        lay.addStretch(1)
+        self.setVisible(False)
+        self.set_dark(is_dark)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if self._pendiente_final:
-            QTimer.singleShot(0, self._ir_al_final)
+    def set_texto(self, texto: str):
+        self.lbl_texto.setText(texto)
 
+    def set_dark(self, dark: bool):
+        self._dark = dark
+        c = _paleta(dark)
+        self.setStyleSheet(f"""
+            QLabel {{ color: {c['mute']}; font-size: 14px; background: transparent; }}
+            QPushButton {{ background: transparent; color: {c['cian']}; border: 1px solid {c['hover_borde']};
+                border-radius: 13px; padding: 2px 12px; font-size: 13px; }}
+            QPushButton:hover {{ border-color: {c['cian']}; }}
+        """)
 
 
 def aplicar_estilo_checkbox_srv(chk: QCheckBox, is_dark: bool):
@@ -1717,6 +2220,12 @@ class InformeCuatrimestralWidget(QWidget):
         self._tira_cache = {}       # (infoplaza, anio, cuatrimestre) -> {clave de tira: registros}
         self._tira_pendientes = set()
         self._tira_hilos = []
+        self._chips = {}            # clave de pestaña -> línea «Filtrado por…  ✕ Mostrar todos»
+        self._filtros = {clave: None for clave in CLAVES_PESTANA}   # None | ("mes", año, mes) | FILTRO_INCOMPLETOS
+
+        # Pinta las celdas «Falta completar» de las tres tablas (ámbar, según el tema)
+        self._delegado_falta = DelegadoFaltaCompletar(self)
+        self._delegado_falta.oscuro = self.is_dark_mode
 
         self.init_ui()
         self.cargar_datos_infoplaza()
@@ -1734,24 +2243,24 @@ class InformeCuatrimestralWidget(QWidget):
         self.header_card.setObjectName("HeaderCard")
         
         header_layout = QHBoxLayout(self.header_card)
-        header_layout.setContentsMargins(15, 12, 15, 12)
+        header_layout.setContentsMargins(10, 10, 10, 10)
         header_layout.setSpacing(10)
-        
-        title_box = QVBoxLayout()
+
+        # Izquierda: nombre de la Infoplaza (la ubicación va solo en su tooltip). El aviso de «cargar la base»
+        # solo aparece mientras no hay Infoplaza.
+        title_box = QHBoxLayout()
+        title_box.setSpacing(10)
         self.lbl_titulo = QLabel("📋 Informe Cuatrimestral de Infoplazas")
         self.lbl_titulo.setStyleSheet("font-size: 18px; font-weight: bold;")
-        self.lbl_infoplaza_info = QLabel("Cargando datos de Infoplaza...")
-        self.lbl_infoplaza_info.setStyleSheet("font-size: 15px; color: #0284c7; font-weight: 700;")
+        self.lbl_infoplaza_info = QLabel("")
+        self.lbl_infoplaza_info.setVisible(False)
         title_box.addWidget(self.lbl_titulo)
         title_box.addWidget(self.lbl_infoplaza_info)
-
-        header_layout.addLayout(title_box)
-        header_layout.addStretch()
+        header_layout.addLayout(title_box, 1)   # lo que sobra queda a la izquierda: los controles van a la derecha
 
         # Selector de Año (SpinBox con restricción de Diciembre)
-        self.lbl_anio = QLabel("AÑO DEL REPORTE:")
-        self.lbl_anio.setStyleSheet("font-weight: 700; font-size: 12px;")
-        
+        self.lbl_anio = QLabel("Año")
+
         now = datetime.now()
         current_y = now.year
         current_m = now.month
@@ -1761,11 +2270,11 @@ class InformeCuatrimestralWidget(QWidget):
         self.spin_anio.setRange(2020, max_y)
         self.spin_anio.setValue(min(self.current_anio, max_y))
         self.spin_anio.setObjectName("HighlightSpinBox")
+        self.spin_anio.setFixedWidth(90)   # 4 dígitos + relleno + flechas
         self.spin_anio.valueChanged.connect(self.on_periodo_changed)
 
         # Selector de Cuatrimestre
-        self.lbl_cuat = QLabel("CUATRIMESTRE:")
-        self.lbl_cuat.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self.lbl_cuat = QLabel("Cuatrimestre")
         self.combo_cuat = QComboBox()
         self.combo_cuat.addItem("Enero a abril", 1)
         self.combo_cuat.addItem("Mayo a agosto", 2)
@@ -1774,11 +2283,11 @@ class InformeCuatrimestralWidget(QWidget):
         self.combo_cuat.currentIndexChanged.connect(self.on_periodo_changed)
 
         # Selector de Computadoras (PCs) - Sincronizado en espejo con el Dashboard
-        self.lbl_pcs = QLabel("COMPUTADORAS:")
-        self.lbl_pcs.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self.lbl_pcs = QLabel("Computadoras")
         self.spin_pcs = QSpinBox()
         self.spin_pcs.setRange(1, 100)
         self.spin_pcs.setObjectName("HighlightSpinBox")
+        self.spin_pcs.setFixedWidth(80)    # hasta 3 dígitos + relleno + flechas
         initial_pcs = 6
         if self.main_app and hasattr(self.main_app, 'spin_computadoras'):
             initial_pcs = self.main_app.spin_computadoras.value()
@@ -1788,38 +2297,22 @@ class InformeCuatrimestralWidget(QWidget):
         # Badge de Meta Mensual (idéntico al Dashboard)
         self.lbl_meta_badge = QLabel(f"Meta Mensual: {initial_pcs * 48}")
         self.lbl_meta_badge.setAlignment(Qt.AlignCenter)
-        self.lbl_meta_badge.setStyleSheet("font-size: 13px; font-weight: bold; color: #0284c7; background-color: #e0f2fe; padding: 6px 14px; border-radius: 6px; border: 1px solid #7dd3fc; min-height: 26px;")
 
-        header_layout.addWidget(self.lbl_anio)
-        header_layout.addWidget(self.spin_anio)
-        header_layout.addWidget(self.lbl_cuat)
-        header_layout.addWidget(self.combo_cuat)
-        header_layout.addWidget(self.lbl_pcs)
-        header_layout.addWidget(self.spin_pcs)
+        # Cada etiqueta va a la izquierda de su control, en la misma fila
+        for etiqueta, control in ((self.lbl_anio, self.spin_anio), (self.lbl_cuat, self.combo_cuat),
+                                  (self.lbl_pcs, self.spin_pcs)):
+            control.setFixedHeight(self.ALTO_CAMPO)
+            par = QHBoxLayout()
+            par.setSpacing(5)
+            par.addWidget(etiqueta)
+            par.addWidget(control)
+            header_layout.addLayout(par)
+        self.lbl_meta_badge.setFixedHeight(self.ALTO_CAMPO)
         header_layout.addWidget(self.lbl_meta_badge)
 
         # Botón de Acción Principal (GENERAR INFORME - Estilo Botones Dashboard)
         self.btn_pdf = QPushButton("📄 GENERAR INFORME")
-        self.btn_pdf.setStyleSheet("""
-            QPushButton {
-                background-color: #059669; 
-                color: white; 
-                font-weight: 700; 
-                padding: 6px 18px; 
-                border-radius: 6px; 
-                font-size: 13px;
-                border: 1px solid #059669;
-                min-height: 26px;
-            }
-            QPushButton:hover {
-                background-color: #047857;
-                border-color: #047857;
-            }
-            QPushButton:pressed {
-                background-color: #065f46;
-                border-color: #065f46;
-            }
-        """)
+        self.btn_pdf.setFixedHeight(self.ALTO_CAMPO)
         self.btn_pdf.setCursor(Qt.PointingHandCursor)
         self.btn_pdf.clicked.connect(self.emitir_pdf)
 
@@ -1852,6 +2345,14 @@ class InformeCuatrimestralWidget(QWidget):
         # 2. SECCIONES CON PESTAÑAS (TABS)
         # ---------------------------------------------------------------------
         self.tabs = QTabWidget()
+        # Un QTabBar mide cada pestaña con SU fuente, no con la de la hoja de estilos (`QTabBar::tab { font }`),
+        # que solo se aplica al dibujar: con la fuente normal el ancho reservado queda corto para el texto en
+        # negrita y el borde de la pestaña recorta la primera letra («I. Capacitaciones»). Se le da la misma fuente.
+        fuente_pestanas = QFont(self.tabs.tabBar().font())
+        fuente_pestanas.setPixelSize(13)
+        fuente_pestanas.setBold(True)
+        self.tabs.tabBar().setFont(fuente_pestanas)
+        self.tabs.tabBar().setElideMode(Qt.ElideNone)
 
         # Pestaña 1: Capacitaciones y Cursos
         self.tab_capacitaciones = self._crear_tab_capacitaciones()
@@ -2094,119 +2595,204 @@ class InformeCuatrimestralWidget(QWidget):
     def _capitalizar_dinamizador_nombre(self):
         self.txt_dinamizador_nombre.setText(format_title_case(self.txt_dinamizador_nombre.text()))
 
+    # --- Formularios de dos filas (T10, S12) ---
+
+    ANCHO_AGREGAR = 250
+    ALTO_CAMPO = 38
+    PADDING_BOTON = 16      # a cada lado del texto de CANCELAR / ACTUALIZAR
+    HOLGURA_BOTON = 40      # aire extra: en Windows real el texto se dibuja más ancho que la medida (L23)
+    MIN_CANCELAR = 160
+    MIN_ACTUALIZAR = 200
+    SEPARACION_BOTONES = 6
+    TEXTO_ACTUALIZAR = "✔ ACTUALIZAR"
+
+    @classmethod
+    def _ancho_boton(cls, texto: str, px: int) -> int:
+        """Ancho que necesita un botón de la celda AGREGAR: texto en negrita fuerte, relleno y borde de 2 px."""
+        fuente = QFont(QApplication.font())
+        fuente.setPixelSize(px)
+        fuente.setWeight(QFont.ExtraBold)
+        return QFontMetrics(fuente).horizontalAdvance(texto) + 2 * cls.PADDING_BOTON + 4
+
+    @classmethod
+    def _anchos_edicion(cls) -> tuple:
+        """(ancho de CANCELAR, ancho de ACTUALIZAR, ancho de la celda en modo edición)."""
+        cancelar = max(cls.MIN_CANCELAR, cls._ancho_boton(TEXTO_CANCELAR_EDICION, 14) + cls.HOLGURA_BOTON)
+        actualizar = max(cls.MIN_ACTUALIZAR, cls._ancho_boton(cls.TEXTO_ACTUALIZAR, 15) + cls.HOLGURA_BOTON)
+        return cancelar, actualizar, max(cls.ANCHO_AGREGAR, cancelar + cls.SEPARACION_BOTONES + actualizar)
+
+    def _campo_formulario(self, etiqueta: QLabel, campo: QWidget, ancho: Optional[int] = None,
+                          extra: Optional[QWidget] = None) -> QWidget:
+        """Celda del formulario: etiqueta encima del campo (y un botón opcional a su derecha)."""
+        celda = QWidget()
+        col = QVBoxLayout(celda)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(4)
+        col.addWidget(etiqueta)
+        campo.setFixedHeight(self.ALTO_CAMPO)
+        if isinstance(campo, QComboBox):
+            # el ancho lo da la celda, no el texto más largo: así el formulario cabe en ventanas angostas
+            campo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            campo.setMinimumContentsLength(8)
+        if extra is None:
+            col.addWidget(campo)
+        else:
+            extra.setFixedSize(self.ALTO_CAMPO, self.ALTO_CAMPO)
+            fila = QHBoxLayout()
+            fila.setSpacing(6)
+            fila.addWidget(campo, 1)
+            fila.addWidget(extra)
+            col.addLayout(fila)
+        if ancho:
+            celda.setFixedWidth(ancho)
+        else:
+            celda.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        return celda
+
+    def _celda_agregar(self, boton_agregar: QPushButton, boton_cancelar: QPushButton) -> QWidget:
+        """Celda de AGREGAR (mismo ancho en las tres pestañas).
+
+        Al editar aparece «CANCELAR» y la celda se ensancha lo justo para que ambos botones se lean completos
+        (`_estilo_boton_agregar`); la fila cede ese ancho al campo que se estira (Observaciones, Plataforma…).
+        """
+        celda = QWidget()
+        fila = QHBoxLayout(celda)
+        fila.setContentsMargins(0, 0, 0, 0)
+        fila.setSpacing(self.SEPARACION_BOTONES)
+        for boton in (boton_cancelar, boton_agregar):
+            boton.setFixedHeight(self.ALTO_CAMPO)
+        ancho_cancelar, ancho_actualizar, _ = self._anchos_edicion()
+        boton_cancelar.setFixedWidth(ancho_cancelar)
+        boton_agregar.setMinimumWidth(min(ancho_actualizar, self.ANCHO_AGREGAR))
+        fila.addWidget(boton_cancelar)
+        fila.addWidget(boton_agregar, 1)
+        celda.setFixedWidth(self.ANCHO_AGREGAR)
+        boton_agregar.celda_agregar = celda
+        return celda
+
+    @staticmethod
+    def _fila_formulario(celdas: List[tuple]) -> QHBoxLayout:
+        """Fila del formulario: (celda, estiramiento); lo que no estira queda con su ancho fijo."""
+        fila = QHBoxLayout()
+        fila.setContentsMargins(0, 0, 0, 0)
+        fila.setSpacing(14)
+        for celda, estira in celdas:
+            fila.addWidget(celda, estira, Qt.AlignBottom)
+        return fila
+
+    def _crear_caja_formulario(self, filas: List[QHBoxLayout]) -> QGroupBox:
+        """Caja del formulario, sin título, con sus filas."""
+        caja = QGroupBox()
+        caja.setObjectName("FormBox")
+        caja.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        lay = QVBoxLayout(caja)
+        lay.setContentsMargins(16, 12, 16, 14)
+        lay.setSpacing(10)
+        for fila in filas:
+            lay.addLayout(fila)
+        return caja
+
+    def _estilo_boton_agregar(self, boton: QPushButton, color: str, editando: bool):
+        """AGREGAR / ACTUALIZAR de las tres pestañas: mismo tamaño y tipografía, cada una con su color."""
+        boton.setText(self.TEXTO_ACTUALIZAR if editando else "＋ AGREGAR")
+        celda = getattr(boton, "celda_agregar", None)
+        if celda is not None:
+            celda.setFixedWidth(self._anchos_edicion()[2] if editando else self.ANCHO_AGREGAR)
+        fondo = "#f59e0b" if editando else color
+        boton.setStyleSheet(
+            f"QPushButton {{ background-color: {fondo}; color: white; font-weight: 800; font-size: 15px; "
+            "border: 2px solid transparent; border-radius: 8px; }}"
+            "QPushButton:hover { border-color: rgba(255, 255, 255, 0.45); }"
+            "QPushButton:disabled { background-color: #64748b; color: #cbd5e1; }")
+
+    @staticmethod
+    def _estilo_boton_cancelar(boton: QPushButton):
+        boton.setStyleSheet(
+            "QPushButton { background-color: #64748b; color: white; font-weight: 800; font-size: 14px; "
+            "border: 2px solid transparent; border-radius: 8px; }"
+            "QPushButton:hover { border-color: rgba(255, 255, 255, 0.45); }")
+
     def _crear_tab_capacitaciones(self) -> QWidget:
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setSpacing(10)
 
-        # Tarjetas de Totales
-        cards_layout = QHBoxLayout()
-        
-        self.card_tot_cap = self._crear_kpi_card("Capacitaciones", "0", "📚 Total impartidas")
-        self.card_tot_part = self._crear_kpi_card("Participantes", "0", "👥 Total beneficiados")
-        self.card_tot_horas = self._crear_kpi_card("Horas Totales", "0 hrs", "⏱️ Duración acumulada")
-
-        cards_layout.addWidget(self.card_tot_cap)
-        cards_layout.addWidget(self.card_tot_part)
-        cards_layout.addWidget(self.card_tot_horas)
-
-        layout.addLayout(cards_layout)
-
         self.tira_capacitaciones = self._crear_tira("capacitaciones")
         layout.addWidget(self.tira_capacitaciones)
 
-        # Formulario de Nueva Capacitación
-        self.form_box_cap = QGroupBox("➕ Agregar Nueva Capacitación o Curso")
-        self.form_box_cap.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        form_layout = QHBoxLayout(self.form_box_cap)
-        form_layout.setContentsMargins(10, 6, 10, 6)
-        form_layout.setAlignment(Qt.AlignVCenter)
-
         self.combo_cap_mes = QComboBox()
-        self.combo_cap_mes.setFixedWidth(ancho_combo_meses())
-
         self.combo_cap_categoria = QComboBox()
-        self.combo_cap_categoria.setMinimumWidth(160)
 
         self.btn_gestion_cat_cap = QPushButton("⚙️")
         self.btn_gestion_cat_cap.setToolTip("Gestionar Catálogo de Categorías (Modo Facilitador)")
-        self.btn_gestion_cat_cap.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 8px; border-radius: 4px;")
+        self.btn_gestion_cat_cap.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 4px 8px; border-radius: 6px;")
         self.btn_gestion_cat_cap.setCursor(Qt.PointingHandCursor)
         self.btn_gestion_cat_cap.clicked.connect(lambda: self.abrir_gestion_catalogo("CAPACITACION"))
         self.btn_gestion_cat_cap.setVisible(getattr(self, 'modo_guerrero_activo', False))
 
         self.combo_cap_tema = QLineEdit()
-        self.combo_cap_tema.setPlaceholderText("Nombre del taller / capacitación")
+        self.combo_cap_tema.setPlaceholderText("Nombre del taller o capacitación")
         self.combo_cap_tema.editingFinished.connect(lambda: self.combo_cap_tema.setText(format_title_case(self.combo_cap_tema.text())))
 
         self.spin_cap_part = QSpinBox()
         self.spin_cap_part.setRange(0, 5000)
         self.spin_cap_part.setValue(5)
-        self.spin_cap_part.setFixedWidth(75)
+        self.spin_cap_part.setSuffix(" pers.")
 
         # Imparte (Metas 2027): solo visible en períodos desde septiembre 2026
         self.combo_cap_imparte = QComboBox()
         self.combo_cap_imparte.addItem("Seleccione…")
         for opcion in metas2027_reglas.IMPARTE_OPCIONES:
             self.combo_cap_imparte.addItem(opcion)
-        self.combo_cap_imparte.setMinimumWidth(130)
 
-        # Horas: QDoubleSpinBox; sin decimales (igual que antes) hasta agosto 2026, paso 0.5 desde septiembre
-        self.spin_cap_horas = QDoubleSpinBox()
-        self.spin_cap_horas.setDecimals(0)
-        self.spin_cap_horas.setRange(0, 500)
-        self.spin_cap_horas.setSingleStep(1)
+        # Horas: de 1 en 1 (enteras); desde septiembre 2026 no bajan de 1 h
+        self.spin_cap_horas = SpinHorasEnteras()
         self.spin_cap_horas.setValue(2)
-        self.spin_cap_horas.setFixedWidth(65)
 
         self.txt_cap_obs = QTextEdit()
-        self.txt_cap_obs.setPlaceholderText("Observaciones / Facilitador")
-        self.txt_cap_obs.setFixedHeight(38)
-        self.txt_cap_obs.setStyleSheet("padding: 2px 4px;")
+        self.txt_cap_obs.setPlaceholderText("Observaciones (opcional): qué se hizo, quién participó…")
+        self.txt_cap_obs.setTabChangesFocus(True)
+        self.txt_cap_obs.document().setDocumentMargin(0)
+        self.txt_cap_obs.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
-        self.btn_add_cap = QPushButton("+ Agregar")
-        self.btn_add_cap.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_add_cap = QPushButton()
         self.btn_add_cap.setCursor(Qt.PointingHandCursor)
         self.btn_add_cap.clicked.connect(self.agregar_capacitacion)
+        self._estilo_boton_agregar(self.btn_add_cap, "#10b981", editando=False)
 
-        self.btn_cancelar_edit_cap = QPushButton("✕ Cancelar")
-        self.btn_cancelar_edit_cap.setStyleSheet("background-color: #64748b; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_cancelar_edit_cap = QPushButton(TEXTO_CANCELAR_EDICION)
+        self._estilo_boton_cancelar(self.btn_cancelar_edit_cap)
         self.btn_cancelar_edit_cap.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_cap.clicked.connect(self._cancelar_edicion_cap)
         self.btn_cancelar_edit_cap.setVisible(False)
 
-        self.lbl_cap_mes = QLabel("Mes:")
-        self.lbl_cap_mes.setStyleSheet("font-weight: normal; font-size: 13px;")
-        self.lbl_cap_cat = QLabel("Categoría:")
-        self.lbl_cap_cat.setStyleSheet("font-weight: normal; font-size: 13px;")
-        self.lbl_cap_tema = QLabel("Tema:")
-        self.lbl_cap_imparte = QLabel("Imparte:")
-        self.lbl_cap_part = QLabel("Participantes:")
-        self.lbl_cap_hrs = QLabel("Horas:")
-        self.lbl_cap_obs = QLabel("Obs:")
+        self.lbl_cap_mes = QLabel("Mes")
+        self.lbl_cap_cat = QLabel("Categoría")
+        self.lbl_cap_tema = QLabel("Tema")
+        self.lbl_cap_imparte = QLabel("Imparte")
+        self.lbl_cap_part = QLabel("Participantes")
+        self.lbl_cap_hrs = QLabel("Horas")
+        self.lbl_cap_obs = QLabel("Observaciones")
 
-        form_layout.addWidget(self.lbl_cap_mes)
-        form_layout.addWidget(self.combo_cap_mes)
-        form_layout.addWidget(self.lbl_cap_cat)
-        form_layout.addWidget(self.combo_cap_categoria)
-        form_layout.addWidget(self.btn_gestion_cat_cap)
-        form_layout.addWidget(self.lbl_cap_tema)
-        form_layout.addWidget(self.combo_cap_tema, 3)
-        form_layout.addWidget(self.lbl_cap_imparte)
-        form_layout.addWidget(self.combo_cap_imparte)
-        form_layout.addWidget(self.lbl_cap_part)
-        form_layout.addWidget(self.spin_cap_part)
-        form_layout.addWidget(self.lbl_cap_hrs)
-        form_layout.addWidget(self.spin_cap_horas)
-        form_layout.addWidget(self.lbl_cap_obs)
-        form_layout.addWidget(self.txt_cap_obs, 3)
-        form_layout.addWidget(self.btn_add_cap)
-        form_layout.addWidget(self.btn_cancelar_edit_cap)
-
+        self._cel_cap_imparte = self._campo_formulario(self.lbl_cap_imparte, self.combo_cap_imparte, ancho=250)
+        self.form_box_cap = self._crear_caja_formulario([
+            self._fila_formulario([
+                (self._campo_formulario(self.lbl_cap_mes, self.combo_cap_mes, ancho=190), 0),
+                (self._campo_formulario(self.lbl_cap_cat, self.combo_cap_categoria, ancho=350,
+                                        extra=self.btn_gestion_cat_cap), 0),
+                (self._campo_formulario(self.lbl_cap_tema, self.combo_cap_tema), 1),
+                (self._cel_cap_imparte, 0)]),
+            self._fila_formulario([
+                (self._campo_formulario(self.lbl_cap_part, self.spin_cap_part, ancho=190), 0),
+                (self._campo_formulario(self.lbl_cap_hrs, self.spin_cap_horas, ancho=150), 0),
+                (self._campo_formulario(self.lbl_cap_obs, self.txt_cap_obs), 1),
+                (self._celda_agregar(self.btn_add_cap, self.btn_cancelar_edit_cap), 0)])])
         layout.addWidget(self.form_box_cap)
+        layout.addWidget(self._chips["capacitaciones"])
 
         # Tabla de Capacitaciones
         self.table_cap = QTableWidget()
+        self.table_cap.setItemDelegate(self._delegado_falta)
         self._cap_cols = {}
         self._cap_usa_2027 = None
         self._configurar_tabla_cap(self._periodo_usa_reglas_2027())
@@ -2231,8 +2817,14 @@ class InformeCuatrimestralWidget(QWidget):
 
     def _crear_tira(self, clave: str) -> "TiraMesesWidget":
         tira = TiraMesesWidget(is_dark=self.is_dark_mode)
-        tira.setVisible(self._periodo_usa_reglas_2027())
+        tira.mes_clicado.connect(lambda anio, mes, c=clave: self._on_mes_clicado(c, anio, mes))
+        tira.aviso_clicado.connect(lambda c=clave: self._on_aviso_clicado(c))
+        chip = ChipFiltroWidget(is_dark=self.is_dark_mode)
+        chip.btn_limpiar.clicked.connect(lambda _=False, c=clave: self._limpiar_filtro(c))
         self._tiras[clave] = tira
+        self._chips[clave] = chip
+        tira.set_meta(texto_meta_barra(clave))
+        tira.setVisible(self._periodo_usa_reglas_2027() or clave == "capacitaciones")
         return tira
 
     def _registros_vivos(self, clave: str) -> List[Dict[str, Any]]:
@@ -2240,6 +2832,9 @@ class InformeCuatrimestralWidget(QWidget):
                    "actividades": self.obtener_actividades_de_tabla,
                    "virtuales": self.obtener_cursos_virtuales_de_tabla}[clave]
         return obtener()
+
+    def _tabla_de(self, clave: str) -> QTableWidget:
+        return {"capacitaciones": self.table_cap, "actividades": self.table_act, "virtuales": self.table_cv}[clave]
 
     @staticmethod
     def _puntos_de_registro(clave: str, registro: Dict[str, Any]) -> int:
@@ -2250,26 +2845,23 @@ class InformeCuatrimestralWidget(QWidget):
         return funcion(registro)[0]
 
     def _actualizar_tiras(self, solicitar: bool = False):
-        """Muestra u oculta las tiras según el período y las recalcula; `solicitar` consulta otros cuatrimestres."""
-        if not self._periodo_usa_reglas_2027():
-            for tira in self._tiras.values():
-                tira.setVisible(False)
-            return
-        if solicitar:
+        """Recalcula las tres barras según el período; `solicitar` consulta otros cuatrimestres."""
+        if solicitar and self._periodo_usa_reglas_2027():
             self._solicitar_otros_cuatrimestres()
         for clave in self._tiras:
             self._refrescar_tira(clave)
 
     def _refrescar_tira(self, clave: str):
-        """Recalcula una tira: el cuatrimestre cargado sale de la tabla; los demás, de lo bajado de Supabase."""
+        """Recalcula una barra: el cuatrimestre cargado sale de la tabla; los demás, de lo bajado de Supabase."""
         tira = self._tiras.get(clave)
         if tira is None or not hasattr(self, '_cv_cols'):
             return
         usa_2027 = self._periodo_usa_reglas_2027()
-        tira.setVisible(usa_2027)
-        if not usa_2027:
-            return
         vivos = self._registros_vivos(clave)
+        if not usa_2027:
+            tira.set_indicadores([])
+            self._actualizar_vista(clave, vivos)
+            return
         if self.infoplaza_id:
             # lo que se ve en las tablas es lo más reciente del período cargado: sirve si se navega a otro período
             entrada = self._tira_cache.setdefault(self._clave_cache(self.current_anio, self.current_cuatrimestre), {})
@@ -2277,8 +2869,7 @@ class InformeCuatrimestralWidget(QWidget):
         hoy = hoy_actual()
         periodo = (self.current_anio, self.current_cuatrimestre)
         por_mes_vivo = metas2027_reglas.puntos_por_mes(vivos, lambda r: self._puntos_de_registro(clave, r))
-        tira.set_sin_mes(sum(1 for r in vivos if metas2027_reglas.nombre_mes(r.get("mes")) is None))
-        tarjetas = []
+        indicadores = []
         for anio, mes in metas2027_reglas.meses_evaluados(hoy):
             cuat = metas2027_reglas.cuatrimestre_de_mes(mes)
             nombre = metas2027_reglas.MESES[mes - 1]
@@ -2293,8 +2884,106 @@ class InformeCuatrimestralWidget(QWidget):
                 else:
                     # aún no baja (o no se pudo consultar): se ve como un mes sin registros, como en el mockup
                     estado, puntos = "vacio", None
-            tarjetas.append(metas2027_reglas.tarjeta_mes(anio, mes, clave, estado, puntos, hoy))
-        tira.set_tarjetas(tarjetas)
+            indicadores.append(indicador_mes(anio, mes, clave, estado, puntos, hoy,
+                                             filtrable=(anio, cuat) == periodo))
+        tira.set_indicadores(indicadores)
+        self._actualizar_vista(clave, vivos)
+
+    # --- Filtros de la barra (T10, S12e/f): ocultan filas, no las quitan, así los índices no cambian ---
+
+    def _coincide_filtro(self, filtro, registro: Dict[str, Any], incompleto: bool) -> bool:
+        if filtro is None:
+            return True
+        if filtro == FILTRO_INCOMPLETOS:
+            return incompleto
+        return metas2027_reglas.nombre_mes(registro.get("mes")) == metas2027_reglas.MESES[filtro[2] - 1]
+
+    def _filtro_vigente(self, clave: str, incompletos: List[bool]):
+        """El filtro de la pestaña si todavía tiene sentido; si no, lo quita."""
+        filtro = self._filtros.get(clave)
+        if filtro == FILTRO_INCOMPLETOS and not any(incompletos):
+            filtro = None
+        elif filtro is not None and filtro != FILTRO_INCOMPLETOS and (
+                (filtro[1], metas2027_reglas.cuatrimestre_de_mes(filtro[2])) !=
+                (self.current_anio, self.current_cuatrimestre)):
+            filtro = None
+        self._filtros[clave] = filtro
+        return filtro
+
+    def _actualizar_vista(self, clave: str, vivos: Optional[List[Dict[str, Any]]] = None):
+        """Aplica el filtro de la pestaña a las filas y deja barra y chip al día con lo que se ve."""
+        tira = self._tiras.get(clave)
+        if tira is None or not hasattr(self, '_cv_cols'):
+            return
+        tabla = self._tabla_de(clave)
+        chip = self._chips[clave]
+        if vivos is None:
+            vivos = self._registros_vivos(clave)
+        usa_2027 = self._periodo_usa_reglas_2027()
+        # antes de septiembre 2026 solo Capacitaciones conserva sus totales (antes eran las tarjetas KPI)
+        tira.setVisible(usa_2027 or clave == "capacitaciones")
+        tira.set_resumen_completo(usa_2027)
+        if not usa_2027:
+            self._filtros[clave] = None
+            for fila in range(tabla.rowCount()):
+                tabla.setRowHidden(fila, False)
+            tira.set_incompletos(False)
+            tira.set_filtro(None)
+            chip.setVisible(False)
+            tira.set_totales(partes_totales(clave, vivos), self._tooltip_totales(clave))
+            return
+        incompletos = [registro_incompleto(clave, r) for r in vivos]
+        filtro = self._filtro_vigente(clave, incompletos)
+        coincide = [self._coincide_filtro(filtro, r, inc) for r, inc in zip(vivos, incompletos)]
+        if len(coincide) == tabla.rowCount():
+            for fila, visible in enumerate(coincide):
+                tabla.setRowHidden(fila, not visible)
+        # el filtro por mes cambia los totales; el de registros sin completar no los toca
+        base = [r for r, ok in zip(vivos, coincide) if ok] if (filtro and filtro != FILTRO_INCOMPLETOS) else vivos
+        tira.set_totales(partes_totales(clave, base), self._tooltip_totales(clave))
+        tira.set_incompletos(any(incompletos))
+        tira.set_filtro(filtro)
+        if filtro is None:
+            chip.setVisible(False)
+            return
+        n = sum(coincide)
+        cuenta = f"{n} registro" + ("" if n == 1 else "s")
+        if filtro == FILTRO_INCOMPLETOS:
+            chip.set_texto(f"Mostrando registros sin completar · {cuenta}")
+        else:
+            chip.set_texto(f"Filtrado por mes: {metas2027_reglas.MESES[filtro[2] - 1]} · "
+                           + (cuenta if n else "sin registros este mes"))
+        chip.setVisible(True)
+
+    @staticmethod
+    def _tooltip_totales(clave: str) -> str:
+        return "Las horas suman solo los registros con duración cargada" if clave == "actividades" else ""
+
+    def _on_mes_clicado(self, clave: str, anio: int, mes: int):
+        nuevo = ("mes", anio, mes)
+        self._filtros[clave] = None if self._filtros.get(clave) == nuevo else nuevo
+        self._actualizar_vista(clave)
+
+    def _on_aviso_clicado(self, clave: str):
+        self._filtros[clave] = None if self._filtros.get(clave) == FILTRO_INCOMPLETOS else FILTRO_INCOMPLETOS
+        self._actualizar_vista(clave)
+
+    def _limpiar_filtro(self, clave: str):
+        self._filtros[clave] = None
+        self._actualizar_vista(clave)
+
+    def _limpiar_filtros(self):
+        """Quita los filtros de las tres pestañas (al cambiar de pestaña, de período o de informe)."""
+        for clave in CLAVES_PESTANA:
+            if self._filtros.get(clave) is not None:
+                self._filtros[clave] = None
+                self._actualizar_vista(clave)
+
+    def _ajustar_filtro_tras_guardar(self, clave: str, registro: Dict[str, Any]):
+        """Un registro recién guardado que el filtro por mes ocultaría quita el filtro: así no «desaparece»."""
+        filtro = self._filtros.get(clave)
+        if filtro is not None and filtro != FILTRO_INCOMPLETOS and not self._coincide_filtro(filtro, registro, False):
+            self._filtros[clave] = None
 
     @staticmethod
     def _estado_mes(por_mes: Dict[str, int], nombre: str) -> tuple:
@@ -2414,18 +3103,11 @@ class InformeCuatrimestralWidget(QWidget):
         """Muestra u oculta «Imparte» y ajusta el campo de horas según el período."""
         self.lbl_cap_imparte.setVisible(usa_2027)
         self.combo_cap_imparte.setVisible(usa_2027)
+        self._cel_cap_imparte.setVisible(usa_2027)
         self.combo_cap_imparte.setCurrentIndex(0)
-        if usa_2027:
-            self.spin_cap_horas.setDecimals(1)
-            self.spin_cap_horas.setSingleStep(0.5)
-            self.spin_cap_horas.setFixedWidth(75)
-            self.spin_cap_horas.setToolTip("Duración en horas (mínimo 1; admite medias horas, por ejemplo 1.5)")
-            self.lbl_cap_hrs.setText("Horas:")
-        else:
-            self.spin_cap_horas.setDecimals(0)
-            self.spin_cap_horas.setSingleStep(1)
-            self.spin_cap_horas.setFixedWidth(65)
-            self.spin_cap_horas.setToolTip("")
+        # horas enteras; desde septiembre 2026 las flechas no bajan de 1 h
+        self.spin_cap_horas.usar_minimo_uno(usa_2027)
+        self.spin_cap_horas.setToolTip("Duración en horas enteras (mínimo 1)" if usa_2027 else "")
         self.spin_cap_horas.setValue(2)
 
     def _on_periodo_capacitaciones(self):
@@ -2454,7 +3136,7 @@ class InformeCuatrimestralWidget(QWidget):
         top_bar.addStretch()
 
         self.btn_add_srv = QPushButton("➕ Agregar Servicio Personalizado")
-        self.btn_add_srv.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_add_srv.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; font-size: 14px; padding: 7px 14px; border-radius: 6px;")
         self.btn_add_srv.setCursor(Qt.PointingHandCursor)
         self.btn_add_srv.clicked.connect(self.agregar_servicio_personalizado)
         top_bar.addWidget(self.btn_add_srv)
@@ -2485,38 +3167,27 @@ class InformeCuatrimestralWidget(QWidget):
         layout = QVBoxLayout(widget)
         layout.setSpacing(10)
 
-        self.lbl_act_info = QLabel("<b>Punto II: Otras actividades realizadas en la Infoplaza</b> <i>(Reuniones, tardes de cine, ferias, giras médicas, etc. NO capacitaciones ni cursos)</i>")
-        self.lbl_act_info.setWordWrap(True)
-        layout.addWidget(self.lbl_act_info)
-
         self.tira_actividades = self._crear_tira("actividades")
         layout.addWidget(self.tira_actividades)
 
-        self.form_box_act = QGroupBox("➕ Agregar Nueva Actividad Especial")
-        self.form_box_act.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        form_layout = QHBoxLayout(self.form_box_act)
-
         self.combo_act_mes = QComboBox()
-        self.combo_act_mes.setFixedWidth(ancho_combo_meses())
-
         self.combo_act_categoria = QComboBox()
-        self.combo_act_categoria.setMinimumWidth(160)
 
         self.btn_gestion_cat_act = QPushButton("⚙️")
         self.btn_gestion_cat_act.setToolTip("Gestionar Catálogo de Categorías (Modo Facilitador)")
-        self.btn_gestion_cat_act.setStyleSheet("background-color: #8b5cf6; color: white; font-weight: bold; padding: 4px 8px; border-radius: 4px;")
+        self.btn_gestion_cat_act.setStyleSheet("background-color: #8b5cf6; color: white; font-weight: bold; padding: 4px 8px; border-radius: 6px;")
         self.btn_gestion_cat_act.setCursor(Qt.PointingHandCursor)
         self.btn_gestion_cat_act.clicked.connect(lambda: self.abrir_gestion_catalogo("ACTIVIDAD"))
         self.btn_gestion_cat_act.setVisible(getattr(self, 'modo_guerrero_activo', False))
 
         self.txt_act_nombre = QLineEdit()
-        self.txt_act_nombre.setPlaceholderText("Ej. Reunión del Acueducto / Día de las Buenas Acciones")
+        self.txt_act_nombre.setPlaceholderText("Nombre de la actividad o evento")
         self.txt_act_nombre.editingFinished.connect(lambda: self.txt_act_nombre.setText(format_title_case(self.txt_act_nombre.text())))
 
         self.spin_act_part = QSpinBox()
         self.spin_act_part.setRange(0, 99999)
         self.spin_act_part.setValue(0)
-        self.spin_act_part.setFixedWidth(75)
+        self.spin_act_part.setSuffix(" pers.")
         self.spin_act_part.setToolTip("Total de participantes (opcional)")
 
         # Responsable y Duración (Metas 2027): solo visibles en períodos desde septiembre 2026
@@ -2524,61 +3195,59 @@ class InformeCuatrimestralWidget(QWidget):
         self.combo_act_responsable.addItem("Seleccione…")
         for opcion in metas2027_reglas.RESPONSABLE_OPCIONES:
             self.combo_act_responsable.addItem(opcion)
-        self.combo_act_responsable.setMinimumWidth(130)
 
-        self.spin_act_horas = QDoubleSpinBox()
-        self.spin_act_horas.setDecimals(1)
-        self.spin_act_horas.setRange(0, 500)
-        self.spin_act_horas.setSingleStep(0.5)
+        self.spin_act_horas = SpinHorasEnteras()
+        self.spin_act_horas.usar_minimo_uno(True)
         self.spin_act_horas.setValue(self.HORAS_POR_DEFECTO_ACT)
-        self.spin_act_horas.setFixedWidth(75)
-        self.spin_act_horas.setToolTip("Duración en horas (mínimo 1; admite medias horas, por ejemplo 1.5)")
+        self.spin_act_horas.setToolTip("Duración en horas enteras (mínimo 1)")
 
         self.txt_act_obs = QLineEdit()
-        self.txt_act_obs.setPlaceholderText("Observaciones de la actividad")
+        self.txt_act_obs.setPlaceholderText("Observaciones (opcional): qué se hizo, quién participó…")
         self.txt_act_obs.editingFinished.connect(lambda: self.txt_act_obs.setText(format_title_case(self.txt_act_obs.text())))
 
-        self.btn_add_act = QPushButton("+ Agregar")
-        self.btn_add_act.setStyleSheet("background-color: #8b5cf6; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_add_act = QPushButton()
         self.btn_add_act.setCursor(Qt.PointingHandCursor)
         self.btn_add_act.clicked.connect(self.agregar_actividad)
+        self._estilo_boton_agregar(self.btn_add_act, "#8b5cf6", editando=False)
 
-        self.btn_cancelar_edit_act = QPushButton("✕ Cancelar")
-        self.btn_cancelar_edit_act.setStyleSheet("background-color: #64748b; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_cancelar_edit_act = QPushButton(TEXTO_CANCELAR_EDICION)
+        self._estilo_boton_cancelar(self.btn_cancelar_edit_act)
         self.btn_cancelar_edit_act.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_act.clicked.connect(self._cancelar_edicion_act)
         self.btn_cancelar_edit_act.setVisible(False)
 
-        self.lbl_act_mes = QLabel("Mes:")
-        self.lbl_act_cat = QLabel("Categoría:")
-        self.lbl_act_cat.setStyleSheet("font-weight: normal; font-size: 13px;")
-        self.lbl_act_nom = QLabel("Actividad:")
-        self.lbl_act_responsable = QLabel("Responsable:")
-        self.lbl_act_part = QLabel("Participantes:")
-        self.lbl_act_horas = QLabel("Duración (horas):")
-        self.lbl_act_obs = QLabel("Obs:")
+        self.lbl_act_mes = QLabel("Mes")
+        self.lbl_act_cat = QLabel("Categoría")
+        self.lbl_act_nom = QLabel("Actividad")
+        self.lbl_act_responsable = QLabel("Responsable")
+        self.lbl_act_part = QLabel("Participantes")
+        self.lbl_act_horas = QLabel("Duración (horas)")
+        self.lbl_act_obs = QLabel("Observaciones")
 
-        form_layout.addWidget(self.lbl_act_mes)
-        form_layout.addWidget(self.combo_act_mes)
-        form_layout.addWidget(self.lbl_act_cat)
-        form_layout.addWidget(self.combo_act_categoria)
-        form_layout.addWidget(self.btn_gestion_cat_act)
-        form_layout.addWidget(self.lbl_act_nom)
-        form_layout.addWidget(self.txt_act_nombre, 3)
-        form_layout.addWidget(self.lbl_act_responsable)
-        form_layout.addWidget(self.combo_act_responsable)
-        form_layout.addWidget(self.lbl_act_part)
-        form_layout.addWidget(self.spin_act_part, 0)
-        form_layout.addWidget(self.lbl_act_horas)
-        form_layout.addWidget(self.spin_act_horas)
-        form_layout.addWidget(self.lbl_act_obs)
-        form_layout.addWidget(self.txt_act_obs, 3)
-        form_layout.addWidget(self.btn_add_act)
-        form_layout.addWidget(self.btn_cancelar_edit_act)
-
+        # Mes, Responsable y Duración solo existen desde septiembre 2026 (ver _aplicar_formulario_act)
+        self._cel_act_mes = self._campo_formulario(self.lbl_act_mes, self.combo_act_mes, ancho=190)
+        self._cel_act_responsable = self._campo_formulario(self.lbl_act_responsable, self.combo_act_responsable, ancho=250)
+        self._cel_act_horas = self._campo_formulario(self.lbl_act_horas, self.spin_act_horas, ancho=150)
+        self.form_box_act = self._crear_caja_formulario([
+            self._fila_formulario([
+                (self._cel_act_mes, 0),
+                (self._campo_formulario(self.lbl_act_cat, self.combo_act_categoria, ancho=350,
+                                        extra=self.btn_gestion_cat_act), 0),
+                (self._campo_formulario(self.lbl_act_nom, self.txt_act_nombre), 1),
+                (self._cel_act_responsable, 0)]),
+            self._fila_formulario([
+                (self._campo_formulario(self.lbl_act_part, self.spin_act_part, ancho=190), 0),
+                (self._cel_act_horas, 0),
+                (self._campo_formulario(self.lbl_act_obs, self.txt_act_obs), 1),
+                (self._celda_agregar(self.btn_add_act, self.btn_cancelar_edit_act), 0)])])
+        # lo que antes era el rótulo de la pestaña ahora acompaña al formulario
+        self.form_box_act.setToolTip("Otras actividades realizadas en la Infoplaza: reuniones, tardes de cine, "
+                                     "ferias, giras médicas, etc. No capacitaciones ni cursos.")
         layout.addWidget(self.form_box_act)
+        layout.addWidget(self._chips["actividades"])
 
         self.table_act = QTableWidget()
+        self.table_act.setItemDelegate(self._delegado_falta)
         self._act_cols = {}
         self._act_usa_2027 = None
         self._configurar_tabla_act(self._periodo_usa_reglas_2027())
@@ -2624,7 +3293,7 @@ class InformeCuatrimestralWidget(QWidget):
         modos = {
             "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "actividad": (QHeaderView.Stretch, None), "responsable": (QHeaderView.ResizeToContents, None),
-            "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, 130),
+            "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, ancho_columna_falta(130)),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
             "accion": (QHeaderView.Fixed, 125),
         }
@@ -2648,7 +3317,8 @@ class InformeCuatrimestralWidget(QWidget):
     def _aplicar_formulario_act(self, usa_2027: bool):
         """Muestra u oculta Mes, Responsable y Duración según el período y restablece el formulario."""
         for widget in (self.lbl_act_mes, self.combo_act_mes, self.lbl_act_responsable,
-                       self.combo_act_responsable, self.lbl_act_horas, self.spin_act_horas):
+                       self.combo_act_responsable, self.lbl_act_horas, self.spin_act_horas,
+                       self._cel_act_mes, self._cel_act_responsable, self._cel_act_horas):
             widget.setVisible(usa_2027)
         self._restablecer_formulario_act()
 
@@ -2680,26 +3350,15 @@ class InformeCuatrimestralWidget(QWidget):
         layout = QVBoxLayout(widget)
         layout.setSpacing(10)
 
-        self.lbl_cv_info = QLabel("<b>Cursos Virtuales:</b> <i>cada curso completado en una plataforma virtual "
-                                  "por un usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).</i>")
-        self.lbl_cv_info.setWordWrap(True)
-        layout.addWidget(self.lbl_cv_info)
-
         self.tira_cursos_virtuales = self._crear_tira("virtuales")
         layout.addWidget(self.tira_cursos_virtuales)
 
-        self.form_box_cv = QGroupBox("➕ Agregar Curso Virtual")
-        self.form_box_cv.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        form_layout = QHBoxLayout(self.form_box_cv)
-
         self.combo_cv_mes = QComboBox()
-        self.combo_cv_mes.setFixedWidth(ancho_combo_meses())
 
         self.combo_cv_categoria = QComboBox()
         self.combo_cv_categoria.addItem("-- Seleccionar Categoría --")
         for nombre in metas2027_reglas.CATEGORIAS_CAPACITACION:
             self.combo_cv_categoria.addItem(nombre)
-        self.combo_cv_categoria.setMinimumWidth(160)
 
         self.txt_cv_curso = QLineEdit()
         self.txt_cv_curso.setPlaceholderText("Nombre del curso completado")
@@ -2710,46 +3369,50 @@ class InformeCuatrimestralWidget(QWidget):
         for nombre in metas2027_reglas.PLATAFORMAS_VIRTUALES:
             self.combo_cv_plataforma.addItem(nombre)
 
-        self.spin_cv_horas = QDoubleSpinBox()
-        self.spin_cv_horas.setDecimals(1)
-        self.spin_cv_horas.setRange(0, 1000)
-        self.spin_cv_horas.setSingleStep(0.5)
-        self.spin_cv_horas.setFixedWidth(80)
-        self.spin_cv_horas.setToolTip("Horas del curso (mínimo 1; admite medias horas, por ejemplo 1.5)")
+        self.spin_cv_horas = SpinHorasEnteras(maximo=1000)
+        self.spin_cv_horas.usar_minimo_uno(True)
+        self.spin_cv_horas.setToolTip("Horas del curso, enteras (mínimo 1)")
 
         self.combo_cv_participante = QComboBox()
         self.combo_cv_participante.addItem("Seleccione…")
         for opcion in metas2027_reglas.PARTICIPANTE_VIRTUAL_OPCIONES:
             self.combo_cv_participante.addItem(opcion)
+        self.combo_cv_participante.setToolTip("Quién completó el curso")
 
-        self.btn_add_cv = QPushButton("+ Agregar")
+        self.btn_add_cv = QPushButton()
         self.btn_add_cv.setCursor(Qt.PointingHandCursor)
         self.btn_add_cv.clicked.connect(self.agregar_curso_virtual)
 
-        self.btn_cancelar_edit_cv = QPushButton("✕ Cancelar")
-        self.btn_cancelar_edit_cv.setStyleSheet("background-color: #64748b; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_cancelar_edit_cv = QPushButton(TEXTO_CANCELAR_EDICION)
+        self._estilo_boton_cancelar(self.btn_cancelar_edit_cv)
         self.btn_cancelar_edit_cv.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_cv.clicked.connect(self._cancelar_edicion_cv)
         self.btn_cancelar_edit_cv.setVisible(False)
 
-        self.lbl_cv_mes = QLabel("Mes:")
-        self.lbl_cv_cat = QLabel("Categoría:")
-        self.lbl_cv_curso = QLabel("Curso:")
-        self.lbl_cv_plat = QLabel("Plataforma:")
-        self.lbl_cv_horas = QLabel("Horas:")
-        self.lbl_cv_part = QLabel("Participante:")
+        self.lbl_cv_mes = QLabel("Mes")
+        self.lbl_cv_cat = QLabel("Categoría")
+        self.lbl_cv_curso = QLabel("Curso")
+        self.lbl_cv_plat = QLabel("Plataforma")
+        self.lbl_cv_horas = QLabel("Horas")
+        self.lbl_cv_part = QLabel("Participante")
 
-        for etiqueta, campo, estira in [
-                (self.lbl_cv_mes, self.combo_cv_mes, 0), (self.lbl_cv_cat, self.combo_cv_categoria, 0),
-                (self.lbl_cv_curso, self.txt_cv_curso, 3), (self.lbl_cv_plat, self.combo_cv_plataforma, 0),
-                (self.lbl_cv_horas, self.spin_cv_horas, 0), (self.lbl_cv_part, self.combo_cv_participante, 0)]:
-            form_layout.addWidget(etiqueta)
-            form_layout.addWidget(campo, estira)
-        form_layout.addWidget(self.btn_add_cv)
-        form_layout.addWidget(self.btn_cancelar_edit_cv)
+        self.form_box_cv = self._crear_caja_formulario([
+            self._fila_formulario([
+                (self._campo_formulario(self.lbl_cv_mes, self.combo_cv_mes, ancho=190), 0),
+                (self._campo_formulario(self.lbl_cv_cat, self.combo_cv_categoria, ancho=350), 0),
+                (self._campo_formulario(self.lbl_cv_curso, self.txt_cv_curso), 1)]),
+            self._fila_formulario([
+                (self._campo_formulario(self.lbl_cv_plat, self.combo_cv_plataforma), 1),
+                (self._campo_formulario(self.lbl_cv_horas, self.spin_cv_horas, ancho=150), 0),
+                (self._campo_formulario(self.lbl_cv_part, self.combo_cv_participante), 1),
+                (self._celda_agregar(self.btn_add_cv, self.btn_cancelar_edit_cv), 0)])])
+        self.form_box_cv.setToolTip("Cursos Virtuales: cada curso completado en una plataforma virtual por un "
+                                    "usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).")
         layout.addWidget(self.form_box_cv)
+        layout.addWidget(self._chips["virtuales"])
 
         self.table_cv = QTableWidget()
+        self.table_cv.setItemDelegate(self._delegado_falta)
         columnas = columnas_cursos_virtuales()
         self._cv_cols = {clave: i for i, (clave, _) in enumerate(columnas)}
         self.table_cv.setColumnCount(len(columnas))
@@ -2758,7 +3421,8 @@ class InformeCuatrimestralWidget(QWidget):
         modos = {
             "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "curso": (QHeaderView.Stretch, None), "plataforma": (QHeaderView.ResizeToContents, None),
-            "participante": (QHeaderView.ResizeToContents, None), "horas": (QHeaderView.Fixed, 80),
+            "participante": (QHeaderView.ResizeToContents, None),
+            "horas": (QHeaderView.Fixed, ancho_columna_falta(80)),
             "puntos": (QHeaderView.Fixed, 105), "accion": (QHeaderView.Fixed, 125),
         }
         for clave, idx in self._cv_cols.items():
@@ -2779,9 +3443,7 @@ class InformeCuatrimestralWidget(QWidget):
         return widget
 
     def _estilo_boton_agregar_cv(self, editando: bool):
-        color = "#f59e0b" if editando else self.COLOR_CV
-        self.btn_add_cv.setText("✔ Actualizar" if editando else "+ Agregar")
-        self.btn_add_cv.setStyleSheet(f"background-color: {color}; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self._estilo_boton_agregar(self.btn_add_cv, self.COLOR_CV, editando)
 
     def _llenar_combo_meses_cv(self):
         """Meses del cuatrimestre seleccionado en el combo de cursos virtuales."""
@@ -2849,6 +3511,7 @@ class InformeCuatrimestralWidget(QWidget):
                 item = QTableWidgetItem(texto)
                 falta = texto == TEXTO_IMPARTE_FALTANTE or (clave == "categoria" and es_categoria_anterior(registro["categoria"]))
                 item.setForeground(color_aviso if falta else color_normal)
+                item.setData(ROL_FALTA, True if falta else None)
                 if registro["observaciones"]:
                     item.setToolTip(f"Obs: {registro['observaciones']}")
                 if falta:
@@ -2929,6 +3592,7 @@ class InformeCuatrimestralWidget(QWidget):
         observaciones = cursos[fila].get("observaciones", "") if fila is not None and 0 <= fila < len(cursos) else ""
         nuevo = {"mes": mes, "categoria": categoria, "curso": curso, "plataforma": plataforma,
                  "horas": horas, "participante": participante, "observaciones": observaciones}
+        self._ajustar_filtro_tras_guardar("virtuales", nuevo)
         if fila is not None and 0 <= fila < len(cursos):
             cursos[fila] = nuevo
         else:
@@ -2960,14 +3624,12 @@ class InformeCuatrimestralWidget(QWidget):
 
         self.edit_row_cv_idx = row
         self._estilo_boton_agregar_cv(editando=True)
-        self.form_box_cv.setTitle(f"✏️ Editando Curso Virtual — fila {row + 1}")
         self.btn_cancelar_edit_cv.setVisible(True)
         self.txt_cv_curso.setFocus()
 
     def _cancelar_edicion_cv(self):
         self.edit_row_cv_idx = None
         self._estilo_boton_agregar_cv(editando=False)
-        self.form_box_cv.setTitle("➕ Agregar Curso Virtual")
         self.btn_cancelar_edit_cv.setVisible(False)
         self._restablecer_formulario_cv()
 
@@ -3043,7 +3705,7 @@ class InformeCuatrimestralWidget(QWidget):
 
         self.lbl_rendimiento_subtitulo = QLabel("Rendimiento Mensual vs Meta, según <span style='background-color: #0369a1; color: #ffffff; padding: 3px 9px; border-radius: 6px; font-weight: bold;'>💻 6 computadoras</span> para usuarios en la Infoplaza:")
         self.lbl_rendimiento_subtitulo.setTextFormat(Qt.RichText)
-        self.lbl_rendimiento_subtitulo.setStyleSheet("font-size: 13px; font-weight: bold; margin-bottom: 6px;")
+        self.lbl_rendimiento_subtitulo.setStyleSheet("font-size: 14px; font-weight: bold; margin-bottom: 6px;")
         group_rend_layout.addWidget(self.lbl_rendimiento_subtitulo)
 
         self.table_rendimiento = QTableWidget()
@@ -3072,11 +3734,11 @@ class InformeCuatrimestralWidget(QWidget):
         l.setSpacing(4)
 
         lbl_t = QLabel(titulo)
-        lbl_t.setStyleSheet("font-size: 13px; font-weight: bold;")
+        lbl_t.setStyleSheet("font-size: 14px; font-weight: bold;")
         lbl_v = QLabel(valor)
         lbl_v.setStyleSheet("color: #0284c7; font-size: 26px; font-weight: bold;")
         lbl_s = QLabel(subtitulo)
-        lbl_s.setStyleSheet("font-size: 13px; font-weight: 600;")
+        lbl_s.setStyleSheet("font-size: 14px; font-weight: 600;")
 
         l.addWidget(lbl_t)
         l.addWidget(lbl_v)
@@ -3111,36 +3773,45 @@ class InformeCuatrimestralWidget(QWidget):
                     background-color: {bg_card};
                     border: 1px solid {border_card};
                     border-radius: 10px;
-                    padding: 10px;
+                    padding: 0px;
                 }}
             """)
         self.actualizar_encabezado_titulo()
         
-        # Filtros superioes
+        # Controles del encabezado: letra de 14 px y 38 px de alto, como los campos de los formularios
+        form_borde = "#5b6f8f" if is_dark else "#94a3b8"
+        flecha_spin = "#a3b3ca" if is_dark else "#475569"
         style_filtro = f"""
             QSpinBox, QComboBox {{
-                font-size: 13px; 
-                font-weight: 600; 
-                padding: 5px 10px; 
-                border: 1px solid {input_border}; 
-                border-radius: 6px; 
-                min-height: 26px;
+                font-size: 14px;
+                font-weight: 600;
+                padding: 0px 12px;
+                border: 1px solid {form_borde};
+                border-radius: 8px;
                 background-color: {input_bg};
                 color: {input_fg};
             }}
+            QSpinBox:focus, QComboBox:focus {{ border: 1px solid {"#7dd3fc" if is_dark else "#0284c7"}; }}
+            {estilo_flechas_spin(flecha_spin, form_borde)}
+            {estilo_flecha_combo(flecha_spin)}
+            QSpinBox {{ padding-right: 4px; }}   /* los botones ya restan su ancho al texto: sin doble reserva */
         """
         self.spin_anio.setStyleSheet(style_filtro)
         self.combo_cuat.setStyleSheet(style_filtro)
         self.spin_pcs.setStyleSheet(style_filtro)
-        self.lbl_anio.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
-        self.lbl_cuat.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
-        self.lbl_pcs.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
+        estilo_etiqueta = f"font-weight: 600; font-size: 14px; color: {text_main}; background: transparent;"
+        self.lbl_anio.setStyleSheet(estilo_etiqueta)
+        self.lbl_cuat.setStyleSheet(estilo_etiqueta)
+        self.lbl_pcs.setStyleSheet(estilo_etiqueta)
 
         if hasattr(self, 'lbl_meta_badge'):
             badge_bg = "rgba(2, 132, 199, 0.15)" if is_dark else "#e0f2fe"
             badge_border = "#38bdf8" if is_dark else "#7dd3fc"
             badge_fg = "#38bdf8" if is_dark else "#0284c7"
-            self.lbl_meta_badge.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {badge_fg}; background-color: {badge_bg}; padding: 6px 14px; border-radius: 6px; border: 1px solid {badge_border}; min-height: 26px;")
+            self.lbl_meta_badge.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {badge_fg}; background-color: {badge_bg}; padding: 0px 10px; border-radius: 8px; border: 1px solid {badge_border};")
+
+        if hasattr(self, 'chk_modo_prueba'):
+            self.chk_modo_prueba.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {text_main};")
 
         if hasattr(self, 'btn_pdf'):
             self.btn_pdf.setStyleSheet("""
@@ -3148,11 +3819,10 @@ class InformeCuatrimestralWidget(QWidget):
                     background-color: #059669; 
                     color: white; 
                     font-weight: 700; 
-                    padding: 6px 18px; 
-                    border-radius: 6px; 
-                    font-size: 13px;
+                    padding: 0px 16px; 
+                    border-radius: 8px; 
+                    font-size: 14px;
                     border: 1px solid #059669;
-                    min-height: 26px;
                 }
                 QPushButton:hover {
                     background-color: #047857;
@@ -3178,7 +3848,7 @@ class InformeCuatrimestralWidget(QWidget):
             QTabBar::tab {{
                 font-size: 13px;
                 font-weight: bold;
-                padding: 7px 12px;
+                padding: 7px 14px;
                 background-color: {tab_bg_unselected};
                 color: {text_sub};
                 border: 1px solid {tab_border};
@@ -3198,20 +3868,15 @@ class InformeCuatrimestralWidget(QWidget):
             }}
         """)
 
-        # 3. KPI Cards
+        # 3. Colores de las tarjetas KPI de Estadísticas
         val_color = "#38bdf8" if is_dark else "#0284c7"
         sub_color = "#cbd5e1" if is_dark else "#334155"
-        for card in [self.card_tot_cap, self.card_tot_part, self.card_tot_horas]:
-            if hasattr(card, 'lbl_t'): card.lbl_t.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {text_main};")
-            if hasattr(card, 'lbl_val'): card.lbl_val.setStyleSheet(f"font-size: 26px; font-weight: bold; color: {val_color};")
-            if hasattr(card, 'lbl_sub'): card.lbl_sub.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {sub_color};")
-            card.setStyleSheet(f"QFrame#KpiCard {{ background-color: {bg_card}; border: 1.5px solid {border_card}; border-radius: 10px; padding: 12px 14px; }}")
 
         # 4. GroupBoxes
         group_style = f"""
             QGroupBox {{
                 font-weight: bold;
-                font-size: 14px;
+                font-size: 15px;
                 color: {text_main};
                 border: 1px solid {border_card};
                 border-radius: 8px;
@@ -3229,7 +3894,7 @@ class InformeCuatrimestralWidget(QWidget):
             }}
             QGroupBox#GroupTable {{
                 font-weight: bold;
-                font-size: 14px;
+                font-size: 15px;
                 color: {text_main};
                 border: 1px solid {border_card};
                 border-radius: 8px;
@@ -3248,23 +3913,39 @@ class InformeCuatrimestralWidget(QWidget):
         """
         for g in [getattr(self, 'group_pcs', None), getattr(self, 'group_firmas', None), 
                   getattr(self, 'group_obs', None), getattr(self, 'group_rend', None),
-                  getattr(self, 'group_visitas_mes', None),
-                  getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None),
-                  getattr(self, 'form_box_cv', None)]:
+                  getattr(self, 'group_visitas_mes', None)]:
             if g: g.setStyleSheet(group_style)
+
+        # Cajas de los formularios de I., II. y Cursos Virtuales: sin título, mismo estilo en las tres
+        form_style = f"""
+            QGroupBox#FormBox {{
+                background-color: {"#243247" if is_dark else "#f1f5f9"};
+                border: 1px solid {border_card};
+                border-radius: 10px;
+                margin: 0px;
+                padding: 0px;
+            }}
+        """
+        for g in [getattr(self, 'form_box_cap', None), getattr(self, 'form_box_act', None),
+                  getattr(self, 'form_box_cv', None)]:
+            if g: g.setStyleSheet(form_style)
 
         # 5. Form Field Labels
         lbl_style = f"color: {text_main}; font-size: 13px;"
-        for lbl in [getattr(self, 'lbl_pcs', None), getattr(self, 'lbl_asoc_nom', None), getattr(self, 'lbl_asoc_ced', None),
-                    getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None), getattr(self, 'lbl_cap_mes', None),
-                    getattr(self, 'lbl_cap_tema', None), getattr(self, 'lbl_cap_imparte', None), getattr(self, 'lbl_cap_part', None), getattr(self, 'lbl_cap_hrs', None),
-                    getattr(self, 'lbl_cap_obs', None), getattr(self, 'lbl_srv_info', None), getattr(self, 'lbl_act_info', None),
-                    getattr(self, 'lbl_act_nom', None), getattr(self, 'lbl_act_part', None), getattr(self, 'lbl_act_obs', None),
-                    getattr(self, 'lbl_act_mes', None), getattr(self, 'lbl_act_responsable', None), getattr(self, 'lbl_act_horas', None),
-                    getattr(self, 'lbl_cv_info', None), getattr(self, 'lbl_cv_mes', None), getattr(self, 'lbl_cv_cat', None),
-                    getattr(self, 'lbl_cv_curso', None), getattr(self, 'lbl_cv_plat', None), getattr(self, 'lbl_cv_horas', None),
-                    getattr(self, 'lbl_cv_part', None)]:
+        if hasattr(self, 'lbl_srv_info'):
+            self.lbl_srv_info.setStyleSheet(f"color: {text_main}; font-size: 14px;")
+        for lbl in [getattr(self, 'lbl_asoc_nom', None), getattr(self, 'lbl_asoc_ced', None),
+                    getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None)]:
             if lbl: lbl.setStyleSheet(lbl_style)
+
+        # Etiquetas de los formularios (van encima de cada campo)
+        lbl_form_style = f"color: {'#cdd8ea' if is_dark else '#334155'}; font-size: 13px; font-weight: 600; background: transparent;"
+        for nombre in ('lbl_cap_mes', 'lbl_cap_cat', 'lbl_cap_tema', 'lbl_cap_imparte', 'lbl_cap_part', 'lbl_cap_hrs',
+                       'lbl_cap_obs', 'lbl_act_mes', 'lbl_act_cat', 'lbl_act_nom', 'lbl_act_responsable',
+                       'lbl_act_part', 'lbl_act_horas', 'lbl_act_obs', 'lbl_cv_mes', 'lbl_cv_cat', 'lbl_cv_curso',
+                       'lbl_cv_plat', 'lbl_cv_horas', 'lbl_cv_part'):
+            lbl = getattr(self, nombre, None)
+            if lbl: lbl.setStyleSheet(lbl_form_style)
 
         if hasattr(self, 'lbl_firmas_note'):
             self.lbl_firmas_note.setStyleSheet(f"color: {text_sub}; font-size: 12px;")
@@ -3285,17 +3966,36 @@ class InformeCuatrimestralWidget(QWidget):
         """
         for inp in [getattr(self, 'txt_asociado_nombre', None), getattr(self, 'txt_asociado_cedula', None),
                     getattr(self, 'txt_dinamizador_nombre', None), getattr(self, 'txt_dinamizador_cedula', None),
-                    getattr(self, 'txt_obs_generales', None), getattr(self, 'combo_cap_mes', None),
-                    getattr(self, 'combo_cap_tema', None), getattr(self, 'combo_cap_imparte', None), getattr(self, 'spin_cap_part', None),
-                    getattr(self, 'spin_cap_horas', None), getattr(self, 'txt_cap_obs', None),
-                    getattr(self, 'txt_act_nombre', None), getattr(self, 'spin_act_part', None),
-                    getattr(self, 'txt_act_obs', None), getattr(self, 'spin_pcs', None),
-                    getattr(self, 'combo_act_mes', None), getattr(self, 'combo_act_responsable', None),
-                    getattr(self, 'spin_act_horas', None), getattr(self, 'combo_cv_mes', None),
-                    getattr(self, 'combo_cv_categoria', None), getattr(self, 'txt_cv_curso', None),
-                    getattr(self, 'combo_cv_plataforma', None), getattr(self, 'spin_cv_horas', None),
-                    getattr(self, 'combo_cv_participante', None)]:
+                    getattr(self, 'txt_obs_generales', None)]:
             if inp: inp.setStyleSheet(input_style)
+
+        # Campos de los formularios de I., II. y Cursos Virtuales: letra de 15 px y 38 px de alto
+        form_borde = "#5b6f8f" if is_dark else "#94a3b8"
+        flecha_spin = "#a3b3ca" if is_dark else "#475569"
+        form_input_style = f"""
+            QLineEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
+                background-color: {input_bg};
+                color: {input_fg};
+                border: 1px solid {form_borde};
+                border-radius: 8px;
+                padding: 0px 12px;
+                font-size: 15px;
+            }}
+            QTextEdit {{ padding: 7px 12px; }}
+            QComboBox {{ font-weight: 600; }}
+            {estilo_flechas_spin(flecha_spin, form_borde)}
+            {estilo_flecha_combo(flecha_spin)}
+            QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+                border: 1px solid {"#7dd3fc" if is_dark else "#0284c7"};
+            }}
+        """
+        for nombre in ('combo_cap_mes', 'combo_cap_categoria', 'combo_cap_tema', 'combo_cap_imparte', 'spin_cap_part',
+                       'spin_cap_horas', 'txt_cap_obs', 'combo_act_mes', 'combo_act_categoria', 'txt_act_nombre',
+                       'combo_act_responsable', 'spin_act_part', 'spin_act_horas', 'txt_act_obs', 'combo_cv_mes',
+                       'combo_cv_categoria', 'txt_cv_curso', 'combo_cv_plataforma', 'spin_cv_horas',
+                       'combo_cv_participante'):
+            inp = getattr(self, nombre, None)
+            if inp: inp.setStyleSheet(form_input_style)
 
         # 6. Tablas
         selection_bg = "rgba(2, 132, 199, 0.2)" if is_dark else "#e0f2fe"
@@ -3308,12 +4008,13 @@ class InformeCuatrimestralWidget(QWidget):
                 gridline-color: {table_grid};
                 border: 1px solid {border_card};
                 border-radius: 6px;
-                font-size: 13px;
+                font-size: 14px;
             }}
             QHeaderView::section {{
                 background-color: {table_header_bg};
                 color: {table_header_fg};
                 padding: 8px 12px;
+                font-size: 14px;
                 font-weight: bold;
                 border: none;
                 border-bottom: 2px solid {border_card};
@@ -3338,7 +4039,7 @@ class InformeCuatrimestralWidget(QWidget):
                 border-radius: 4px;
                 margin: -6px -8px;
                 padding: 4px 6px;
-                font-size: 13px;
+                font-size: 14px;
                 selection-background-color: #0284c7;
                 selection-color: #ffffff;
             }}
@@ -3348,6 +4049,12 @@ class InformeCuatrimestralWidget(QWidget):
                 tbl.setStyleSheet(table_style)
                 tbl.verticalHeader().setVisible(False)
                 tbl.verticalHeader().setDefaultSectionSize(40)
+
+        # «Falta completar»: el delegado resuelve el ámbar al pintar, así que basta con avisarle del tema
+        self._delegado_falta.oscuro = is_dark
+        for tbl in (self.table_cap, self.table_act, getattr(self, 'table_cv', None)):
+            if tbl:
+                tbl.viewport().update()
 
         # Re-aplicar estilización visual a los CheckBoxes de Servicios
         if hasattr(self, 'table_srv') and self.table_srv:
@@ -3369,10 +4076,15 @@ class InformeCuatrimestralWidget(QWidget):
         for card in [getattr(self, 'kpi_hombres', None), getattr(self, 'kpi_mujeres', None), getattr(self, 'kpi_total_visitas', None), getattr(self, 'kpi_cumplimiento', None)]:
             if card:
                 card.setStyleSheet(kpi_card_style)
-                if hasattr(card, 'lbl_t'): card.lbl_t.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {text_main};")
+                if hasattr(card, 'lbl_t'): card.lbl_t.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {text_main};")
                 if hasattr(card, 'lbl_val') and card != getattr(self, 'kpi_cumplimiento', None):
                     card.lbl_val.setStyleSheet(f"font-size: 26px; font-weight: bold; color: {val_color};")
-                if hasattr(card, 'lbl_sub'): card.lbl_sub.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {sub_color};")
+                if hasattr(card, 'lbl_sub'): card.lbl_sub.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {sub_color};")
+
+        # Subtítulo del rendimiento mensual (sin color propio quedaba oscuro sobre el fondo oscuro)
+        if hasattr(self, 'lbl_rendimiento_subtitulo'):
+            self.lbl_rendimiento_subtitulo.setStyleSheet(
+                f"font-size: 14px; font-weight: bold; color: {text_main}; margin-bottom: 6px;")
 
         # 7. Banner de Anexos
         if hasattr(self, 'banner_anexos'):
@@ -3390,6 +4102,8 @@ class InformeCuatrimestralWidget(QWidget):
 
         for tira in getattr(self, '_tiras', {}).values():
             tira.set_dark(is_dark)
+        for chip in getattr(self, '_chips', {}).values():
+            chip.set_dark(is_dark)
 
         # Refrescar tablas y sub-módulos
         self.actualizar_cuadro_visitas()
@@ -3478,13 +4192,11 @@ class InformeCuatrimestralWidget(QWidget):
             self._llenar_combo_meses_act()
 
     def actualizar_encabezado_titulo(self):
-        """Actualiza el título principal y subtítulo del encabezado con formato dinámico acordado."""
+        """Actualiza el nombre de la Infoplaza del encabezado: «613 - El Carate»; la ubicación va en su tooltip."""
         is_dark = getattr(self, 'is_dark_mode', False)
         text_main = "#f8fafc" if is_dark else "#0f172a"
         text_sub = "#94a3b8" if is_dark else "#64748b"
-        accent_color = "#38bdf8" if is_dark else "#0284c7"
 
-        # 1. Construir Línea 1: 186 - La Pasera (Guararé, Los Santos)
         num = self.infoplaza_id or ""
         nombre = ""
         ubicacion = ""
@@ -3494,10 +4206,7 @@ class InformeCuatrimestralWidget(QWidget):
             nombre = self.infoplaza_info.get('nombre') or ''
             dist = self.infoplaza_info.get('distrito') or ''
             prov = self.infoplaza_info.get('provincia') or ''
-            if dist and prov:
-                ubicacion = f"({dist}, {prov})"
-            elif prov or dist:
-                ubicacion = f"({prov or dist})"
+            ubicacion = ", ".join(parte for parte in (dist, prov) if parte)
 
         if num and nombre:
             linea_1_main = f"{num} - {nombre}"
@@ -3508,36 +4217,23 @@ class InformeCuatrimestralWidget(QWidget):
         else:
             linea_1_main = "Catálogo Infoplazas"
 
-        if ubicacion:
-            html_linea_1 = f'<span style="font-size: 20px; font-weight: bold; color: {text_main};">{linea_1_main}</span> <span style="font-size: 14px; font-weight: normal; color: {text_sub};">{ubicacion}</span>'
-        else:
-            html_linea_1 = f'<span style="font-size: 20px; font-weight: bold; color: {text_main};">{linea_1_main}</span>'
-
         if hasattr(self, 'lbl_titulo'):
-            self.lbl_titulo.setText(html_linea_1)
+            self.lbl_titulo.setText(
+                f'<span style="font-size: 18px; font-weight: bold; color: {text_main};">{linea_1_main}</span>')
+            self.lbl_titulo.setToolTip(ubicacion)
 
-        # 2. Construir Línea 2: Informe Cuatrimestral - Mayo a Agosto 2026
-        cuat_map = {
-            1: "Enero a Abril",
-            2: "Mayo a Agosto",
-            3: "Septiembre a Diciembre"
-        }
-        cuat_val = getattr(self, 'current_cuatrimestre', 1)
-        rango_meses = cuat_map.get(cuat_val, "Enero a Abril")
-        anio_val = getattr(self, 'current_anio', datetime.now().year)
-
-        linea_2_text = f"Informe Cuatrimestral - {rango_meses} {anio_val}"
-        if not self.infoplaza_id:
-            linea_2_text += " (Carga primero la base de datos)"
-
+        # Sin Infoplaza cargada se conserva la indicación de siempre, al lado del nombre
         if hasattr(self, 'lbl_infoplaza_info'):
-            self.lbl_infoplaza_info.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {accent_color};")
-            self.lbl_infoplaza_info.setText(linea_2_text)
+            self.lbl_infoplaza_info.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {text_sub};")
+            self.lbl_infoplaza_info.setText("(Carga primero la base de datos)")
+            self.lbl_infoplaza_info.setVisible(not self.infoplaza_id)
 
     def on_periodo_changed(self):
         """Se activa al cambiar Año o Cuatrimestre."""
         self.current_anio = self.spin_anio.value()
         self.current_cuatrimestre = self.combo_cuat.currentData()
+        for clave in CLAVES_PESTANA:
+            self._filtros[clave] = None
         self._on_periodo_actividades()
         self._on_periodo_cursos_virtuales()
         self._on_periodo_capacitaciones()
@@ -3598,9 +4294,6 @@ class InformeCuatrimestralWidget(QWidget):
             if hasattr(self, 'table_visitas_mes'): self.table_visitas_mes.setRowCount(0)
             if hasattr(self, 'table_rendimiento'): self.table_rendimiento.setRowCount(0)
 
-            if hasattr(self, 'card_tot_cap'): self.card_tot_cap.lbl_val.setText("0")
-            if hasattr(self, 'card_tot_part'): self.card_tot_part.lbl_val.setText("0")
-            if hasattr(self, 'card_tot_horas'): self.card_tot_horas.lbl_val.setText("0.0 hrs")
             if hasattr(self, 'kpi_hombres') and self.kpi_hombres and hasattr(self.kpi_hombres, 'lbl_val'): self.kpi_hombres.lbl_val.setText("0")
             if hasattr(self, 'kpi_mujeres') and self.kpi_mujeres and hasattr(self.kpi_mujeres, 'lbl_val'): self.kpi_mujeres.lbl_val.setText("0")
             if hasattr(self, 'kpi_total_visitas') and self.kpi_total_visitas and hasattr(self.kpi_total_visitas, 'lbl_val'): self.kpi_total_visitas.lbl_val.setText("0")
@@ -3609,6 +4302,10 @@ class InformeCuatrimestralWidget(QWidget):
             self._updating_table_cap = False
             self._updating_table_srv = False
             self._updating_table_act = False
+        # las tablas quedaron vacías: sin filtros y con las barras en cero
+        for clave in CLAVES_PESTANA:
+            self._filtros[clave] = None
+            self._actualizar_vista(clave, [])
 
     def refresh_infoplaza(self):
         """
@@ -3906,8 +4603,6 @@ class InformeCuatrimestralWidget(QWidget):
                 self._aplicar_formulario_cap(usa_2027)
             col = self._cap_cols
             self.table_cap.setRowCount(0)
-            tot_part = 0
-            tot_hrs = 0.0
             color_aviso = QColor("#fbbf24") if self.is_dark_mode else QColor("#b45309")
 
             for cap in capacitaciones:
@@ -3920,9 +4615,6 @@ class InformeCuatrimestralWidget(QWidget):
                 p = int(cap.get('participantes', 0))
                 h = float(cap.get('horas', 0))
                 o = format_title_case(cap.get('observaciones', ''))
-
-                tot_part += p
-                tot_hrs += h
 
                 imparte_real = str(cap.get('imparte')).strip() if cap.get('imparte') else None
 
@@ -3977,6 +4669,7 @@ class InformeCuatrimestralWidget(QWidget):
                     item_i.setToolTip(tip_cap)
                     if imparte_real is None:
                         item_i.setForeground(color_aviso)
+                        item_i.setData(ROL_FALTA, True)
                         item_i.setToolTip(TOOLTIP_IMPARTE_FALTANTE)
                     total_pts, desglose_pts = puntos_meta_capacitacion(
                         {"categoria": c, "horas": h, "imparte": imparte_real})
@@ -3991,6 +4684,7 @@ class InformeCuatrimestralWidget(QWidget):
                     self.table_cap.setItem(row, col["puntos"], item_pts)
                     if es_categoria_anterior(c):
                         item_c.setForeground(color_aviso)
+                        item_c.setData(ROL_FALTA, True)
                         item_c.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR)
 
                 # Botón Edit
@@ -4044,9 +4738,6 @@ class InformeCuatrimestralWidget(QWidget):
 
                 self.table_cap.setCellWidget(row, col["accion"], btn_container)
 
-            self.card_tot_cap.lbl_val.setText(str(len(capacitaciones)))
-            self.card_tot_part.lbl_val.setText(str(tot_part))
-            self.card_tot_horas.lbl_val.setText(f"{tot_hrs:.1f} hrs")
         finally:
             self.table_cap.blockSignals(False)
             self._updating_table_cap = False
@@ -4084,25 +4775,8 @@ class InformeCuatrimestralWidget(QWidget):
                 except ValueError:
                     item.setText("0.0")
 
-            # Recalcular totales y actualizar KPI cards
-            tot_part = 0
-            tot_hrs = 0.0
-            for r in range(self.table_cap.rowCount()):
-                try:
-                    tot_part += int(self.table_cap.item(r, c_part).text()) if self.table_cap.item(r, c_part) else 0
-                except (ValueError, AttributeError):
-                    pass
-                try:
-                    tot_hrs += float(self.table_cap.item(r, c_hrs).text()) if self.table_cap.item(r, c_hrs) else 0.0
-                except (ValueError, AttributeError):
-                    pass
-
-            if hasattr(self, 'card_tot_cap') and self.card_tot_cap:
-                self.card_tot_cap.lbl_val.setText(str(self.table_cap.rowCount()))
-            if hasattr(self, 'card_tot_part') and self.card_tot_part:
-                self.card_tot_part.lbl_val.setText(str(tot_part))
-            if hasattr(self, 'card_tot_horas') and self.card_tot_horas:
-                self.card_tot_horas.lbl_val.setText(f"{tot_hrs:.1f} hrs")
+            # Recalcular los totales de la barra
+            self._refrescar_tira("capacitaciones")
 
             self.auto_sync_guardar_local_y_cloud()
         finally:
@@ -4168,6 +4842,7 @@ class InformeCuatrimestralWidget(QWidget):
             fila = self.edit_row_cap_idx
             if 0 <= fila < len(caps):
                 nuevo_dato["imparte"] = caps[fila].get("imparte")
+        self._ajustar_filtro_tras_guardar("capacitaciones", nuevo_dato)
 
         if getattr(self, 'edit_row_cap_idx', None) is not None:
             # Modo actualización
@@ -4175,9 +4850,7 @@ class InformeCuatrimestralWidget(QWidget):
             if 0 <= row < len(caps):
                 caps[row] = nuevo_dato
             self.edit_row_cap_idx = None
-            self.btn_add_cap.setText("+ Agregar")
-            self.btn_add_cap.setStyleSheet("background-color: #10b981; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
-            self.form_box_cap.setTitle("➕ Agregar Nueva Capacitación o Curso")
+            self._estilo_boton_agregar(self.btn_add_cap, "#10b981", editando=False)
             self.btn_cancelar_edit_cap.setVisible(False)
         else:
             # Modo agregar
@@ -4242,12 +4915,7 @@ class InformeCuatrimestralWidget(QWidget):
 
             # Cambiar a modo edición
             self.edit_row_cap_idx = row
-            self.btn_add_cap.setText("✔ Actualizar")
-            self.btn_add_cap.setStyleSheet(
-                "background-color: #f59e0b; color: white; font-weight: bold; "
-                "padding: 6px 12px; border-radius: 4px;"
-            )
-            self.form_box_cap.setTitle(f"✏️ Editando Actividad de Capacitación — fila {row + 1}")
+            self._estilo_boton_agregar(self.btn_add_cap, "#10b981", editando=True)
             self.btn_cancelar_edit_cap.setVisible(True)
 
             # Scroll al formulario y foco específico al campo donde se hizo doble clic
@@ -4278,12 +4946,7 @@ class InformeCuatrimestralWidget(QWidget):
     def _cancelar_edicion_cap(self):
         """Cancela el modo edición y vuelve al modo agregar."""
         self.edit_row_cap_idx = None
-        self.btn_add_cap.setText("+ Agregar")
-        self.btn_add_cap.setStyleSheet(
-            "background-color: #10b981; color: white; font-weight: bold; "
-            "padding: 6px 12px; border-radius: 4px;"
-        )
-        self.form_box_cap.setTitle("➕ Agregar Nueva Capacitación o Curso")
+        self._estilo_boton_agregar(self.btn_add_cap, "#10b981", editando=False)
         self.btn_cancelar_edit_cap.setVisible(False)
         self.combo_cap_categoria.setCurrentIndex(0)
         self.combo_cap_imparte.setCurrentIndex(0)
@@ -4295,6 +4958,9 @@ class InformeCuatrimestralWidget(QWidget):
         """Al cambiar de pestaña, cancela silenciosamente cualquier edición activa y sincroniza catálogo si corresponde."""
         idx_cap = self.tabs.indexOf(self.tab_capacitaciones)
         idx_act = self.tabs.indexOf(self.tab_actividades)
+
+        # Los filtros de la barra se borran al cambiar de pestaña: al volver se muestra todo
+        self._limpiar_filtros()
 
         # Si salimos de la pestaña de Capacitaciones y hay edición activa → cancelar
         if index != idx_cap and getattr(self, 'edit_row_cap_idx', None) is not None:
@@ -4722,6 +5388,7 @@ class InformeCuatrimestralWidget(QWidget):
                     def celda_texto(texto, falta, centrada=False):
                         item = QTableWidgetItem(texto)
                         item.setForeground(color_aviso if falta else color_normal)
+                        item.setData(ROL_FALTA, True if falta else None)
                         item.setToolTip(TOOLTIP_CAMPO_ACTIVIDAD_FALTANTE if falta else tip_act)
                         if centrada:
                             item.setTextAlignment(Qt.AlignCenter)
@@ -4741,6 +5408,7 @@ class InformeCuatrimestralWidget(QWidget):
                     self.table_act.setItem(row, col["puntos"], item_pts)
                     if es_categoria_anterior(cat, "ACTIVIDAD"):
                         item_cat.setForeground(color_aviso)
+                        item_cat.setData(ROL_FALTA, True)
                         item_cat.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR)
 
                 # Botón Edit
@@ -4872,15 +5540,14 @@ class InformeCuatrimestralWidget(QWidget):
             "horas": horas,
             "responsable": responsable
         }
+        self._ajustar_filtro_tras_guardar("actividades", nuevo_dato)
 
         if getattr(self, 'edit_row_act_idx', None) is not None:
             row = self.edit_row_act_idx
             if 0 <= row < len(acts):
                 acts[row] = nuevo_dato
             self.edit_row_act_idx = None
-            self.btn_add_act.setText("+ Agregar")
-            self.btn_add_act.setStyleSheet("background-color: #8b5cf6; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
-            self.form_box_act.setTitle("➕ Agregar Nueva Actividad Especial")
+            self._estilo_boton_agregar(self.btn_add_act, "#8b5cf6", editando=False)
             self.btn_cancelar_edit_act.setVisible(False)
         else:
             acts.append(nuevo_dato)
@@ -4928,12 +5595,7 @@ class InformeCuatrimestralWidget(QWidget):
 
             # Cambiar a modo edición
             self.edit_row_act_idx = row
-            self.btn_add_act.setText("✔ Actualizar")
-            self.btn_add_act.setStyleSheet(
-                "background-color: #f59e0b; color: white; font-weight: bold; "
-                "padding: 6px 12px; border-radius: 4px;"
-            )
-            self.form_box_act.setTitle(f"✏️ Editando Actividad Especial — fila {row + 1}")
+            self._estilo_boton_agregar(self.btn_add_act, "#8b5cf6", editando=True)
             self.btn_cancelar_edit_act.setVisible(True)
             # Foco específico al campo donde se hizo doble clic
             col = index.column() if hasattr(index, 'column') else self._col_act("actividad")
@@ -4963,12 +5625,7 @@ class InformeCuatrimestralWidget(QWidget):
     def _cancelar_edicion_act(self):
         """Cancela el modo edición y vuelve al modo agregar."""
         self.edit_row_act_idx = None
-        self.btn_add_act.setText("+ Agregar")
-        self.btn_add_act.setStyleSheet(
-            "background-color: #8b5cf6; color: white; font-weight: bold; "
-            "padding: 6px 12px; border-radius: 4px;"
-        )
-        self.form_box_act.setTitle("➕ Agregar Nueva Actividad Especial")
+        self._estilo_boton_agregar(self.btn_add_act, "#8b5cf6", editando=False)
         self.btn_cancelar_edit_act.setVisible(False)
         self._restablecer_formulario_act()
 

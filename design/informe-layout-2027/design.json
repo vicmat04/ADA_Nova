@@ -1,0 +1,36 @@
+{
+  "title": "Informe Cuatrimestral · rediseño del layout superior y formulario",
+  "brief": "ADA Nova (PyQt5, tema azul marino/cian). Feedback: letra y campos muy pequeños; parte superior recargada pero se quiere ver algo del avance sin que sea invasivo; campos de captura más completos y visibles sin recargar. DECISIÓN (odd/tasks/metas-2027-etapa1.md L19): el usuario eligió la propuesta A (01-barra-compacta.html) con tres cambios ya aplicados: sin título del formulario, indicadores de mes como botones que filtran la tabla (el filtro se borra al cambiar de pestaña) y selector de horas en enteros. Las demás pestañas (II. Actividades, Cursos Virtuales) siguen el formato de 01, y los avisos de datos por completar («Falta completar» en celdas y aviso ámbar en la barra) se mantienen en todas. Área de contenido ~1650×950 (sin la barra lateral de la app).",
+  "artboards": [
+    {
+      "file": "01-barra-compacta.html",
+      "title": "A · Barra compacta — I. Capacitaciones (ELEGIDA)",
+      "tradeoff": "Propuesta elegida. KPIs y avance mensual fundidos en una barra de ~52 px: los cuatro meses siempre visibles, comparables y clicables como filtro; aviso «N registros con datos por completar» en la barra. Menos detalle por mes (sin % de meta) y poco espacio para texto largo.",
+      "width": 1650,
+      "height": 950
+    },
+    {
+      "file": "02-avance-plegable.html",
+      "title": "B · Avance plegable (DESCARTADA)",
+      "tradeoff": "DESCARTADA por el usuario; se conserva solo como registro. KPIs a media altura + una línea con el mes actual; los cuatro meses con detalle completo solo al desplegar. Recupera más espacio de tabla, pero el avance de otros meses cuesta un clic.",
+      "status": "discarded",
+      "width": 1650,
+      "height": 950
+    },
+    {
+      "file": "03-actividades-a.html",
+      "title": "A aplicada a II. Actividades",
+      "tradeoff": "Mismo formato exacto que 01 (barra, formulario de dos filas sin título, filtro por mes) con acento morado. Aviso «41 registros sin mes» en la barra; los registros sin mes aparecen sin filtro y desaparecen al filtrar por un mes. Sep/Oct/Nov sin registros (atenuados) porque el conteo aún está sin mes.",
+      "width": 1650,
+      "height": 950
+    },
+    {
+      "file": "04-cursos-virtuales-a.html",
+      "title": "A aplicada a Cursos Virtuales",
+      "tradeoff": "Mismo formato que 01 con acento cian; formulario sin Observaciones (Curso · Plataforma · Horas · Participante). DATOS ILUSTRATIVOS (5 registros inventados para probar la barra y el filtro; no son datos reales del CV 613). Incluye un registro sin plataforma ni participante para mostrar el mismo estilo de aviso «Falta completar». La descripción de la pestaña va como tooltip/descripción accesible del formulario, no como texto visible.",
+      "illustrativeData": true,
+      "width": 1650,
+      "height": 950
+    }
+  ]
+}
