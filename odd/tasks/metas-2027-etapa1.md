@@ -30,7 +30,7 @@ Stages 2 (menú Metas 2027), 3 (Desafío) and 4 (formación/redes) are out of sc
 | T6 Month summary strip | S7 | worker (context backstop), test-first | 97c702b |
 | T7 Compatibility check: pre-Sep-2026 report, PDF, Exportar Consolidado | S9 | verify | 801b952 (log) |
 | T9 T6 review fixes (layout, widths, CV box style, sin-mes notice, drop extras) | S7, S11 | worker (context backstop), test-first where testable | be504f7 |
-| T10 Layout redesign from design/informe-layout-2027 (bar, 2-row form, filters, text sizes) | S12 | worker (context backstop), test-first | — |
+| T10 Layout redesign from design/informe-layout-2027 (bar, 2-row form, filters, text sizes) | S12 | worker (context backstop), test-first | aa567e9, 1493a7f, ac42798 |
 | T8 Read-only pre-Sep-2026 reports for non-admins | S10 | worker, test-first + verify (Risk item 2) | c0e032d |
 
 ## Log
