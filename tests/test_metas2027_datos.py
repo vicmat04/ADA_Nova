@@ -572,5 +572,44 @@ class PreservarComportamientoTests(unittest.TestCase):
         self.assertEqual(abrir.call_args.args[0].full_url, "https://example.invalid/rest/v1/tabla?select=*")
 
 
+class RevisionIndependienteT2Tests(unittest.TestCase):
+    """Probes from the independent T2 verification (S14 no partial data, threads, D3)."""
+
+    def test_fallo_en_segundo_periodo_no_devuelve_parciales(self):
+        manager = nuevo_manager()
+        llamadas = []
+
+        def fetch(tabla, consulta=""):
+            llamadas.append(consulta)
+            return ([{"infoplaza_numero": 1}], None) if len(llamadas) == 1 else ([], "falla")
+
+        with patch.object(manager, "fetch_all", side_effect=fetch):
+            self.assertEqual(manager.get_registros_metas2027("capacitaciones", [(2026, 3), (2027, 1)]),
+                             ([], "falla"))
+
+    def test_hilo_sin_datos_y_excepcion_sin_mensaje(self):
+        class SinDatos(datos.CargaNacionalThread):
+            def _cargar(self):
+                return None, None
+
+        class Vacia(datos.CargaNacionalThread):
+            def _cargar(self):
+                raise ValueError()
+
+        for cls, esperado in ((SinDatos, (None, "sin datos")), (Vacia, (None, "ValueError"))):
+            salida = []
+            hilo = cls(date(2026, 12, 28))
+            hilo.datos_listos.connect(lambda d, e: salida.append((d, e)))
+            hilo.run()
+            self.assertEqual(salida, [esperado])
+
+    def test_cerrada_por_nombre_y_estado_vacio(self):
+        m = nuevo_manager()
+        with patch.object(m, "_request", return_value=([{"numero": 4, "nombre": "Baja del sistema"},
+                                                        {"numero": 3, "nombre": "Tres", "estado": None}], None)):
+            lista, _ = datos.catalogo_infoplazas(m)
+        self.assertEqual({i["numero"]: i["cerrada"] for i in lista}, {4: True, 3: False})
+
+
 if __name__ == "__main__":
     unittest.main()
