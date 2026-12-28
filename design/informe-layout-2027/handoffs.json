@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "01-barra-compacta.html",
+  "handoffs": {
+    "01-barra-compacta.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-28T15:04:45.251Z",
+      "startedAt": "2026-12-28T15:05:04.537Z",
+      "implementedAt": null,
+      "note": "T10: implementando en informe_cuatrimestral_module.py (PyQt5) las pestañas Capacitaciones, Actividades y Cursos Virtuales, más tamaños de texto en Servicios y Estadísticas."
+    }
+  }
+}

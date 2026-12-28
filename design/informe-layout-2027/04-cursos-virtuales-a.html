@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=1650">
+<title>A · Barra compacta — Informe Cuatrimestral · Cursos Virtuales</title>
+<style>
+:root{--bg:#0e1626;--panel:#1b2638;--panel2:#202d44;--field:#0c1424;--line:#2c3a55;--fline:#7088a9;--txt:#eaf0fa;--mute:#a3b3ca;--cyan:#38bdf8;--ok:#34d399;--okbtn:#10b981;--warn:#fbbf24;--acc:var(--okbtn);--acc-ink:#052e1f}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{width:1650px;height:950px;overflow:hidden;background:var(--bg);color:var(--txt);font:14px/1.3 'Segoe UI','Inter',system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.app{height:950px;padding:12px 18px 14px;display:flex;flex-direction:column;gap:8px}
+.top{display:flex;align-items:center;gap:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 16px;flex:none}
+.top h1{margin:0;font-size:20px;line-height:1.1}.top h1 small{font-size:13px;font-weight:400;color:var(--mute)}
+.top .sub{color:var(--cyan);font-weight:700;font-size:13px;margin-top:3px}
+.top .sp{flex:1}
+.ctl{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+.ctl .v{background:var(--field);border:1px solid var(--fline);border-radius:6px;padding:7px 12px;font-size:14px;font-weight:600;text-transform:none;letter-spacing:0;min-width:64px}
+.chip{border:1.5px solid var(--cyan);color:var(--cyan);border-radius:8px;padding:9px 14px;font-weight:700;background:#0f2a3f}
+.gen{background:#0f9d6e;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-weight:800;letter-spacing:.02em}
+.prueba{display:flex;align-items:center;gap:8px;color:var(--mute)}
+.tabs{display:flex;gap:4px;flex:none;margin-top:2px}
+.tabs a{display:block;padding:8px 16px;border-radius:8px 8px 0 0;background:#16213a;border:1px solid var(--line);border-bottom:0;color:var(--mute);font-weight:600;text-decoration:none;font-size:14px}
+.tabs a[aria-current]{background:var(--panel);color:var(--cyan);box-shadow:inset 0 -3px 0 var(--cyan)}
+.main{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:0 12px 12px 12px;padding:12px 14px 12px;margin-top:-9px}
+.bar{flex:none;height:52px;display:flex;align-items:center;gap:18px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:0 12px 0 18px}
+.bar .stats{display:flex;align-items:baseline;gap:7px;color:var(--mute);font-size:14.5px;white-space:nowrap}
+.bar .stats b{color:var(--cyan);font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+.bar .stats i{font-style:normal;color:#5d6f8d;margin:0 4px}
+.bar .notice{color:var(--warn);font-weight:600;font-size:14.5px;white-space:nowrap}
+.bar .notice[role=button]{cursor:pointer;border:1px solid transparent;border-radius:7px;padding:3px 9px;transition:background .12s,border-color .12s}
+.bar .notice[role=button]:hover{background:#2e2714;border-color:#6b5520}
+.bar .notice[role=button]:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
+.bar .notice[aria-pressed=true]{background:#3a2f12;border-color:var(--warn)}
+.bar .sp{flex:1}
+.bar .meta{color:var(--mute);font-size:13px;white-space:nowrap}
+.months{display:flex;gap:8px;list-style:none;margin:0;padding:0}
+.mo{width:148px;padding:6px 10px 7px;border:1px solid transparent;border-radius:8px}
+.mo .l{display:flex;align-items:baseline;font-size:14px;font-weight:600;white-space:nowrap;gap:6px}
+.mo .l span{color:var(--mute);font-weight:400;font-size:13px;margin-left:4px}
+.mo .l em{font-style:normal;color:var(--ok);font-weight:800;margin-left:auto}.mo .l b{min-width:30px}.mo .l .tag{margin-left:auto}
+.mo .tr{height:4px;border-radius:2px;background:#33425e;margin-top:5px;overflow:hidden}
+.mo .tr i{display:block;height:100%;background:var(--cyan);border-radius:2px}
+.mo.met .tr i{background:var(--ok)}
+.mo.cur{width:210px;border-color:var(--cyan);background:#0f2f45}
+.mo.cur.met .tag{margin-left:8px}.mo.cur .tag{font-size:12px;color:#06283b;background:var(--cyan);border-radius:9px;padding:0 7px;font-weight:700}
+.mo.empty .l{color:var(--mute)}
+.mo{cursor:pointer;transition:background .12s,border-color .12s}
+.mo:hover{background:#1b2a45;border-color:#3b4e72}
+.mo:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.mo[aria-pressed="true"]{background:#123a55;border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+.months.filtering .mo[aria-pressed="false"]{opacity:.55}
+.fchip{display:none;align-items:center;gap:10px;flex:none;font-size:14px;color:var(--mute);margin:-2px 0 6px}
+.fchip.on{display:flex}
+.fchip b{color:var(--text,#e6edf7);font-weight:600}
+.fchip button{background:transparent;border:1px solid #3b4e72;color:var(--cyan);border-radius:14px;padding:2px 10px;font:inherit;font-size:13px;cursor:pointer}
+.fchip button:hover{border-color:var(--cyan)}
+.form{flex:none;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 16px 14px}
+.ftitle{display:flex;align-items:baseline;gap:14px;margin:0 0 10px;font-size:15.5px;font-weight:700}
+.ftitle small{font-weight:400;color:var(--mute);font-size:13px}
+.row{display:grid;gap:10px 14px;align-items:end}
+.r1{grid-template-columns:190px 350px 1fr 250px}
+.r2{grid-template-columns:190px 150px 1fr 250px;margin-top:10px}
+.r1cv{grid-template-columns:190px 350px 1fr}
+.r2cv{grid-template-columns:1fr 150px 1fr 250px}
+.f label{display:block;font-size:13px;font-weight:600;color:#cdd8ea;margin:0 0 4px}
+.f .in{position:relative}
+.f input,.f select{width:100%;height:38px;padding:0 12px;font-size:15px;background:var(--field);border:1px solid var(--fline);border-radius:8px}
+.f input::placeholder{color:#8fa3bf;opacity:1}
+.f input:hover,.f select:hover{border-color:#9fb4d3}
+.f input:focus,.f select:focus{outline:2px solid #7dd3fc;outline-offset:1px;border-color:#7dd3fc}
+.f select{appearance:none;-webkit-appearance:none;padding-right:34px;font-weight:600;background-image:linear-gradient(45deg,transparent 50%,#a3b3ca 50%),linear-gradient(135deg,#a3b3ca 50%,transparent 50%);background-size:6px 6px,6px 6px;background-repeat:no-repeat;background-position:calc(100% - 17px) 16px,calc(100% - 12px) 16px}
+.f option{background:#0c1424}
+.f input[type=number]{-moz-appearance:textfield;appearance:textfield}
+.f input[type=number]::-webkit-inner-spin-button{display:none}
+.f .unit{position:absolute;right:12px;top:0;height:38px;display:flex;align-items:center;color:var(--mute);font-size:13px;pointer-events:none}
+.f .gear{position:absolute;right:4px;top:4px;width:30px;height:30px;border:0;border-radius:6px;background:var(--acc2,#0e5a85);color:#fff;cursor:pointer;font-size:15px}
+.f .gear:hover{filter:brightness(1.2)}
+.add{height:38px;width:100%;border:0;border-radius:8px;background:var(--acc);color:var(--acc-ink);font-weight:800;font-size:15px;letter-spacing:.04em;cursor:pointer}
+.add:hover{filter:brightness(1.1)}
+.tw{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--field);scrollbar-color:#4a5d80 var(--field)}
+table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
+th{position:sticky;top:0;z-index:1;height:40px;background:#16243d;color:var(--cyan);font-weight:700;font-size:14px;text-align:left;padding:0 12px;border-bottom:1px solid var(--fline)}
+td{height:41px;padding:0 12px;border-bottom:1px solid #223049;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+tbody tr:nth-child(even){background:#101a2d}
+tbody tr:hover{background:#17253e}
+.n{text-align:center;font-variant-numeric:tabular-nums}
+td.pts{font-weight:800;text-align:center;font-size:15px}
+.old{color:var(--mute);font-size:13px}
+.falta{color:var(--warn)}
+.falta::before{content:"● ";font-size:9px;vertical-align:1px}
+.ed{height:28px;padding:0 12px;border:0;border-radius:6px;background:var(--acc2,#0369a1);color:#fff;font-weight:700;font-size:13px;cursor:pointer}
+.ed:hover{filter:brightness(1.2)}
+.del{width:30px;height:30px;border:0;background:none;color:var(--mute);font-size:20px;line-height:1;cursor:pointer;border-radius:6px;margin-left:6px}
+.del:hover{background:#3a2330;color:#fca5a5}
+td.ac{text-align:center;overflow:visible}
+@media (prefers-reduced-motion:no-preference){.add,.ed,.f input,.f select{transition:filter .12s,border-color .12s}}
+</style></head>
+<body>
+<div class="app">
+<header class="top">
+  <div><h1>613 - El Carate <small>(Las Tablas, Los Santos)</small></h1><div class="sub">Informe Cuatrimestral · Septiembre a Diciembre</div></div>
+  <span class="sp"></span>
+  <div class="ctl">Año del reporte <span class="v">2026</span></div>
+  <div class="ctl">Cuatrimestre <span class="v">Septiembre a diciembre</span></div>
+  <div class="ctl">Computadoras <span class="v">4</span></div>
+  <span class="chip">Meta Mensual: 192</span>
+  <button class="gen" type="button">GENERAR INFORME</button>
+  <label class="prueba"><input type="checkbox"> Modo de prueba</label>
+</header>
+<nav class="tabs" aria-label="Secciones del informe"><a href="#">I. Capacitaciones</a><a href="#">II. Actividades</a><a href="#" aria-current="page">Cursos Virtuales</a><a href="#">III. Servicios</a><a href="#">IV. Estadísticas</a><a href="#">V. Firmas y Obs.</a><a href="#">Infoplazas</a><a href="#">Avance Nacional</a></nav>
+<main class="main">
+<section class="bar" aria-label="Resumen y avance mensual de cursos virtuales">
+  <div class="stats"><b>5</b> cursos <i>·</i> <b>20</b> h</div>
+  <div class="notice" role="status">⚠ Registros sin completar: complétalos para que sumen</div>
+  <span class="sp"></span>
+  <span class="meta">Meta: 40 pts/mes = 15 %</span>
+  <ul class="months" aria-label="Avance por mes (puntos / meta)"><li class="mo" title="Septiembre: 3 de 40 pts"><div class="l"><b>Sep</b> <span>3/40</span></div><div class="tr"><i style="width:8%"></i></div></li><li class="mo" title="Octubre: 12 de 40 pts"><div class="l"><b>Oct</b> <span>12/40</span></div><div class="tr"><i style="width:30%"></i></div></li><li class="mo empty" title="Noviembre: sin registros"><div class="l"><b>Nov</b> <span>sin registros</span></div><div class="tr"></div></li><li class="mo cur" title="Diciembre: 5 de 40 pts"><div class="l"><b>Dic</b> <span>5/40</span><span class="tag">mes actual</span></div><div class="tr"><i style="width:13%"></i></div></li></ul>
+</section>
+<section class="form" aria-label="Agregar nuevo curso virtual" aria-describedby="fdesc" title="Cursos Virtuales: cada curso completado en una plataforma virtual por un usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).">
+  <span class="sr" id="fdesc">Cursos Virtuales: cada curso completado en una plataforma virtual por un usuario de la Infoplaza o por el Dinamizador (sin certificado por ahora).</span>
+  <div class="row r1 r1cv">
+    <div class="f"><label for="mes">Mes</label><select id="mes"><option>Septiembre</option><option>Octubre</option><option>Noviembre</option><option>Diciembre</option></select></div>
+    <div class="f"><label for="cat">Categoría</label><select id="cat"><option value="" selected disabled>-- Seleccionar categoría --</option><option>Tecnología</option><option>Idiomas</option><option>Emprendimiento</option><option>Desarrollo Personal</option></select></div>
+    <div class="f"><label for="curso">Curso</label><div class="in"><input id="curso" type="text" placeholder="Nombre del curso completado" style="padding-right:42px"><button class="gear" type="button" aria-label="Elegir curso guardado">⚙</button></div></div>
+  </div>
+  <div class="row r2 r2cv">
+    <div class="f"><label for="plat">Plataforma</label><select id="plat"><option value="" selected disabled>Seleccione…</option><option>Capacítate En El Empleo</option><option>Academia Coca-Cola</option><option>Pruébate</option><option>Otra plataforma</option></select></div>
+    <div class="f"><label for="dur">Horas</label><div class="in"><input id="dur" type="number" min="1" step="1" value="1"><span class="unit">h</span></div></div>
+    <div class="f"><label for="part">Participante</label><select id="part" title="Quién completó el curso"><option value="" selected disabled>Seleccione…</option><option>Dinamizador</option><option>Usuario de la Infoplaza</option></select></div>
+    <div class="f"><button class="add" type="button">＋ AGREGAR</button></div>
+  </div>
+</section>
+<div class="fchip" id="fchip" role="status" aria-live="polite"><span>Filtrado por mes: <b id="fmes"></b> · <span id="fcount"></span></span><button type="button" id="fclear">✕ Mostrar todos</button></div>
+<div class="tw" tabindex="0" role="region" aria-label="Registros del informe (desplazable)"><table><caption class="sr">Cursos virtuales completados</caption><colgroup><col style="width:150px"><col style="width:250px"><col><col style="width:260px"><col style="width:260px"><col style="width:90px"><col style="width:76px"><col style="width:124px"></colgroup><thead><tr><th>Mes</th><th>Categoría</th><th>Curso</th><th>Plataforma</th><th>Participante</th><th class="n">Horas</th><th class="n">Puntos</th><th class="n">Acción</th></tr></thead><tbody>
+<tr><td>Septiembre</td><td title="Tecnología">Tecnología</td><td title="Excel Básico Para El Trabajo">Excel Básico Para El Trabajo</td><td title="Capacítate En El Empleo">Capacítate En El Empleo</td><td title="Dinamizador">Dinamizador</td><td class="n">3</td><td class="pts">3</td><td class="ac"><button class="ed" type="button" aria-label="Editar registro: Excel Básico Para El Trabajo">EDIT</button><button class="del" type="button" aria-label="Eliminar registro: Excel Básico Para El Trabajo">×</button></td></tr>
+<tr><td>Octubre</td><td title="Emprendimiento">Emprendimiento</td><td title="Finanzas Personales Para Emprendedores">Finanzas Personales Para Emprendedores</td><td title="Academia Coca-Cola">Academia Coca-Cola</td><td title="Usuaria: Yaritza P.">Usuaria: Yaritza P.</td><td class="n">5</td><td class="pts">5</td><td class="ac"><button class="ed" type="button" aria-label="Editar registro: Finanzas Personales Para Emprendedores">EDIT</button><button class="del" type="button" aria-label="Eliminar registro: Finanzas Personales Para Emprendedores">×</button></td></tr>
+<tr><td>Octubre</td><td title="Idiomas">Idiomas</td><td title="Inglés Básico Nivel 1">Inglés Básico Nivel 1</td><td title="Pruébate">Pruébate</td><td title="Dinamizador">Dinamizador</td><td class="n">7</td><td class="pts">7</td><td class="ac"><button class="ed" type="button" aria-label="Editar registro: Inglés Básico Nivel 1">EDIT</button><button class="del" type="button" aria-label="Eliminar registro: Inglés Básico Nivel 1">×</button></td></tr>
+<tr><td>Diciembre</td><td title="Tecnología">Tecnología</td><td title="Alfabetización Digital Para Adultos">Alfabetización Digital Para Adultos</td><td title="Capacítate En El Empleo">Capacítate En El Empleo</td><td title="Usuario: Rolando C.">Usuario: Rolando C.</td><td class="n">2</td><td class="pts">2</td><td class="ac"><button class="ed" type="button" aria-label="Editar registro: Alfabetización Digital Para Adultos">EDIT</button><button class="del" type="button" aria-label="Eliminar registro: Alfabetización Digital Para Adultos">×</button></td></tr>
+<tr><td>Diciembre</td><td title="Desarrollo Personal">Desarrollo Personal</td><td title="Atención Al Cliente">Atención Al Cliente</td><td><span class="falta">Falta completar</span></td><td><span class="falta">Falta completar</span></td><td class="n">3</td><td class="pts">3</td><td class="ac"><button class="ed" type="button" aria-label="Editar registro: Atención Al Cliente">EDIT</button><button class="del" type="button" aria-label="Eliminar registro: Atención Al Cliente">×</button></td></tr>
+</tbody></table></div>
+</main>
+<script>
+/* Demo: clic en un mes filtra la tabla; otro clic en el mismo mes, «Mostrar todos» o cambiar de pestaña lo quita. */
+(function(){
+  var nombres={Sep:'Septiembre',Oct:'Octubre',Nov:'Noviembre',Dic:'Diciembre'};
+  var ul=document.querySelector('.months'), meses=[].slice.call(ul.querySelectorAll('.mo'));
+  var filas=[].slice.call(document.querySelectorAll('.tw tbody tr'));
+  var chip=document.getElementById('fchip'), fmes=document.getElementById('fmes'), fcount=document.getElementById('fcount');
+  var activo=null;
+  var stats=document.querySelector('.bar .stats'), statsTodo=stats.innerHTML, titleTodo=stats.title;
+  function num(td){ var v=parseFloat((td&&td.textContent||'').replace(',','.')); return isNaN(v)?0:v; }
+  function statsMes(mes){
+    var c=0,p=0,h=0;
+    filas.forEach(function(tr){ if(tr.hidden) return; c++; h+=num(tr.cells[5]); });
+    h=Math.round(h*10)/10;
+    stats.innerHTML='<b>'+c+'</b> '+(c===1?'curso':'cursos')+''+' <i>·</i> <b>'+h+'</b> h';
+    stats.title='Totales de '+mes+' (filtro activo)';
+  }
+  meses.forEach(function(li){
+    li.setAttribute('role','button'); li.setAttribute('tabindex','0'); li.setAttribute('aria-pressed','false');
+    li.title += ' — clic para ver solo este mes';
+    li.addEventListener('click',function(){ aplicar(activo===li?null:li); });
+    li.addEventListener('keydown',function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); li.click(); } });
+  });
+  function aplicar(li){
+    activo=li; var mes=li?nombres[li.querySelector('b').textContent.trim()]:null, n=0;
+    meses.forEach(function(m){ m.setAttribute('aria-pressed', m===li?'true':'false'); });
+    ul.classList.toggle('filtering',!!li);
+    filas.forEach(function(tr){ var ok=!mes||tr.cells[0].textContent.trim()===mes; tr.hidden=!ok; if(ok)n++; });
+    chip.classList.toggle('on',!!li);
+    if(li){ statsMes(mes); } else { stats.innerHTML=statsTodo; stats.title=titleTodo; stats.classList.remove('filtrado'); }
+    if(li){ fmes.textContent=mes; fcount.textContent=n===0?'sin registros este mes':(n+(n===1?' registro':' registros')); }
+  }
+  document.getElementById('fclear').addEventListener('click',function(){ aplicar(null); });
+  [].forEach.call(document.querySelectorAll('.tabs a'),function(a){
+    a.addEventListener('click',function(e){ e.preventDefault(); aplicar(null); });
+  });
+  /* Aviso de registros sin completar: clic muestra solo esos registros (no cambia los totales); se quita igual que el filtro por mes. */
+  var aviso=document.querySelector('.bar .notice'), txtLbl=chip.querySelector('span').firstChild, lblMes=txtLbl.nodeValue;
+  if(aviso){
+    aviso.setAttribute('role','button'); aviso.tabIndex=0; aviso.setAttribute('aria-pressed','false');
+    aviso.title='Clic para ver solo los registros que faltan completar';
+    var resetAviso=function(){ aviso.setAttribute('aria-pressed','false'); txtLbl.nodeValue=lblMes; };
+    var pendientes=function(on){
+      if(!on){ resetAviso(); aplicar(null); return; }
+      aplicar(null); var n=0;
+      filas.forEach(function(tr){ var ok=!!tr.querySelector('.falta'); tr.hidden=!ok; if(ok)n++; });
+      txtLbl.nodeValue='Mostrando registros sin completar'; fmes.textContent='';
+      fcount.textContent=n+(n===1?' registro':' registros');
+      chip.classList.add('on'); aviso.setAttribute('aria-pressed','true');
+    };
+    aviso.addEventListener('click',function(){ pendientes(aviso.getAttribute('aria-pressed')!=='true'); });
+    aviso.addEventListener('keydown',function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); aviso.click(); } });
+    meses.forEach(function(li){ li.addEventListener('click',function(){ if(aviso.getAttribute('aria-pressed')==='true'){ resetAviso(); fmes.textContent=activo?nombres[activo.querySelector('b').textContent.trim()]:''; } }); });
+    document.getElementById('fclear').addEventListener('click',resetAviso);
+    [].forEach.call(document.querySelectorAll('.tabs a'),function(a){ a.addEventListener('click',function(){ resetAviso(); aplicar(null); }); });
+  }
+})();
+</script>
+</div>
+
+</body></html>
