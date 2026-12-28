@@ -342,7 +342,7 @@ def _ancho_texto(textos, px: int = 13, negrita: bool = False) -> int:
 
 def ancho_columna_mes() -> int:
     """Ancho de la columna «Mes» de las tablas: cabe «Falta completar» y el mes más largo con el relleno de la celda."""
-    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE]) + 16 + 14
+    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14
 
 
 def hoy_actual() -> date:
@@ -3025,7 +3025,7 @@ class InformeCuatrimestralWidget(QWidget):
         top_bar.addStretch()
 
         self.btn_add_srv = QPushButton("➕ Agregar Servicio Personalizado")
-        self.btn_add_srv.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px 12px; border-radius: 4px;")
+        self.btn_add_srv.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; font-size: 14px; padding: 7px 14px; border-radius: 6px;")
         self.btn_add_srv.setCursor(Qt.PointingHandCursor)
         self.btn_add_srv.clicked.connect(self.agregar_servicio_personalizado)
         top_bar.addWidget(self.btn_add_srv)
@@ -3590,7 +3590,7 @@ class InformeCuatrimestralWidget(QWidget):
 
         self.lbl_rendimiento_subtitulo = QLabel("Rendimiento Mensual vs Meta, según <span style='background-color: #0369a1; color: #ffffff; padding: 3px 9px; border-radius: 6px; font-weight: bold;'>💻 6 computadoras</span> para usuarios en la Infoplaza:")
         self.lbl_rendimiento_subtitulo.setTextFormat(Qt.RichText)
-        self.lbl_rendimiento_subtitulo.setStyleSheet("font-size: 13px; font-weight: bold; margin-bottom: 6px;")
+        self.lbl_rendimiento_subtitulo.setStyleSheet("font-size: 14px; font-weight: bold; margin-bottom: 6px;")
         group_rend_layout.addWidget(self.lbl_rendimiento_subtitulo)
 
         self.table_rendimiento = QTableWidget()
@@ -3619,11 +3619,11 @@ class InformeCuatrimestralWidget(QWidget):
         l.setSpacing(4)
 
         lbl_t = QLabel(titulo)
-        lbl_t.setStyleSheet("font-size: 13px; font-weight: bold;")
+        lbl_t.setStyleSheet("font-size: 14px; font-weight: bold;")
         lbl_v = QLabel(valor)
         lbl_v.setStyleSheet("color: #0284c7; font-size: 26px; font-weight: bold;")
         lbl_s = QLabel(subtitulo)
-        lbl_s.setStyleSheet("font-size: 13px; font-weight: 600;")
+        lbl_s.setStyleSheet("font-size: 14px; font-weight: 600;")
 
         l.addWidget(lbl_t)
         l.addWidget(lbl_v)
@@ -3753,7 +3753,7 @@ class InformeCuatrimestralWidget(QWidget):
         group_style = f"""
             QGroupBox {{
                 font-weight: bold;
-                font-size: 14px;
+                font-size: 15px;
                 color: {text_main};
                 border: 1px solid {border_card};
                 border-radius: 8px;
@@ -3771,7 +3771,7 @@ class InformeCuatrimestralWidget(QWidget):
             }}
             QGroupBox#GroupTable {{
                 font-weight: bold;
-                font-size: 14px;
+                font-size: 15px;
                 color: {text_main};
                 border: 1px solid {border_card};
                 border-radius: 8px;
@@ -3809,9 +3809,10 @@ class InformeCuatrimestralWidget(QWidget):
 
         # 5. Form Field Labels
         lbl_style = f"color: {text_main}; font-size: 13px;"
+        if hasattr(self, 'lbl_srv_info'):
+            self.lbl_srv_info.setStyleSheet(f"color: {text_main}; font-size: 14px;")
         for lbl in [getattr(self, 'lbl_pcs', None), getattr(self, 'lbl_asoc_nom', None), getattr(self, 'lbl_asoc_ced', None),
-                    getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None),
-                    getattr(self, 'lbl_srv_info', None)]:
+                    getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None)]:
             if lbl: lbl.setStyleSheet(lbl_style)
 
         # Etiquetas de los formularios (van encima de cada campo)
@@ -3884,12 +3885,13 @@ class InformeCuatrimestralWidget(QWidget):
                 gridline-color: {table_grid};
                 border: 1px solid {border_card};
                 border-radius: 6px;
-                font-size: 13px;
+                font-size: 14px;
             }}
             QHeaderView::section {{
                 background-color: {table_header_bg};
                 color: {table_header_fg};
                 padding: 8px 12px;
+                font-size: 14px;
                 font-weight: bold;
                 border: none;
                 border-bottom: 2px solid {border_card};
@@ -3914,7 +3916,7 @@ class InformeCuatrimestralWidget(QWidget):
                 border-radius: 4px;
                 margin: -6px -8px;
                 padding: 4px 6px;
-                font-size: 13px;
+                font-size: 14px;
                 selection-background-color: #0284c7;
                 selection-color: #ffffff;
             }}
@@ -3945,10 +3947,15 @@ class InformeCuatrimestralWidget(QWidget):
         for card in [getattr(self, 'kpi_hombres', None), getattr(self, 'kpi_mujeres', None), getattr(self, 'kpi_total_visitas', None), getattr(self, 'kpi_cumplimiento', None)]:
             if card:
                 card.setStyleSheet(kpi_card_style)
-                if hasattr(card, 'lbl_t'): card.lbl_t.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {text_main};")
+                if hasattr(card, 'lbl_t'): card.lbl_t.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {text_main};")
                 if hasattr(card, 'lbl_val') and card != getattr(self, 'kpi_cumplimiento', None):
                     card.lbl_val.setStyleSheet(f"font-size: 26px; font-weight: bold; color: {val_color};")
-                if hasattr(card, 'lbl_sub'): card.lbl_sub.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {sub_color};")
+                if hasattr(card, 'lbl_sub'): card.lbl_sub.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {sub_color};")
+
+        # Subtítulo del rendimiento mensual (sin color propio quedaba oscuro sobre el fondo oscuro)
+        if hasattr(self, 'lbl_rendimiento_subtitulo'):
+            self.lbl_rendimiento_subtitulo.setStyleSheet(
+                f"font-size: 14px; font-weight: bold; color: {text_main}; margin-bottom: 6px;")
 
         # 7. Banner de Anexos
         if hasattr(self, 'banner_anexos'):

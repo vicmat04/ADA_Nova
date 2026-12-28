@@ -1112,5 +1112,58 @@ class TemasTest(BarraBase):
         self.assertNotEqual(chip.styleSheet(), oscuro)
 
 
+# ---------------------------------------------------------------------------
+# (g) III. Servicios y IV. Estadísticas siguen la misma escala tipográfica (14-15 px)
+# ---------------------------------------------------------------------------
+class EscalaTipograficaOtrasPestanasTest(BarraBase):
+    def px(self, widget):
+        """Tamaños de letra (px) que declara el estilo del widget."""
+        return [int(n) for n in re.findall(r"font-size:\s*(\d+)px", widget.styleSheet())]
+
+    def test_tablas_de_todas_las_pestanas_con_letra_de_14_px_en_ambos_temas(self):
+        self.cargar()
+        w = self.w
+        tablas = [w.table_cap, w.table_act, w.table_cv, w.table_srv, w.table_rendimiento, w.table_visitas_mes]
+        for oscuro in (True, False):
+            w.update_theme(oscuro)
+            for tabla in tablas:
+                tamanos = self.px(tabla)
+                self.assertTrue(tamanos)
+                self.assertEqual(set(tamanos), {14}, tabla.objectName() or tabla)
+
+    def test_servicios_rotulo_y_boton_con_letra_de_14_px(self):
+        self.cargar()
+        w = self.w
+        for oscuro in (True, False):
+            w.update_theme(oscuro)
+            self.assertIn(14, self.px(w.lbl_srv_info))
+            self.assertIn(14, self.px(w.btn_add_srv))
+
+    def test_estadisticas_tarjetas_y_titulos_a_la_nueva_escala(self):
+        self.cargar()
+        w = self.w
+        for oscuro in (True, False):
+            w.update_theme(oscuro)
+            for tarjeta in (w.kpi_hombres, w.kpi_mujeres, w.kpi_total_visitas, w.kpi_cumplimiento):
+                self.assertEqual(self.px(tarjeta.lbl_t), [14])
+                self.assertEqual(self.px(tarjeta.lbl_sub), [14])
+            for caja in (w.group_visitas_mes, w.group_rend):
+                self.assertIn("font-size: 15px", caja.styleSheet())
+            self.assertIn(14, self.px(w.lbl_rendimiento_subtitulo))
+
+    def test_el_subtitulo_de_rendimiento_se_lee_en_tema_oscuro_y_claro(self):
+        self.cargar()
+        w = self.w
+        w.update_theme(True)
+        self.assertIn("#f8fafc", w.lbl_rendimiento_subtitulo.styleSheet())
+        w.update_theme(False)
+        self.assertIn("#0f172a", w.lbl_rendimiento_subtitulo.styleSheet())
+
+    def test_el_valor_grande_de_las_tarjetas_de_estadisticas_no_cambia(self):
+        self.cargar()
+        self.w.update_theme(True)
+        self.assertEqual(self.px(self.w.kpi_hombres.lbl_val), [26])
+
+
 if __name__ == "__main__":
     unittest.main()
