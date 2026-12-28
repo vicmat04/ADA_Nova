@@ -267,7 +267,7 @@ class PestanaActividadesTest(unittest.TestCase):
         self.ir_a_periodo(2026, 3)
         self.assertEqual(self.encabezados(),
                          ["Mes", "Categoría", "Otras Actividades / Eventos", "Responsable",
-                          "Total Participantes", "Duración (horas)", "Puntos meta",
+                          "Participantes", "Duración (horas)", "Puntos meta",
                           "Observaciones", "Acción"])
         w = self.w
         self.assertFalse(w.combo_act_mes.isHidden())

@@ -17,7 +17,7 @@ from math import ceil, floor
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QSize, QPoint
+from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QSize, QPoint, QRect
 from PyQt5.QtGui import (QColor, QFont, QFontMetrics, QDesktopServices, QKeySequence, QPainter, QPixmap,
                          QPolygon)
 from PyQt5.QtWidgets import (
@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QTabWidget, QGroupBox, QMessageBox, QFrame,
     QSplitter, QScrollArea, QFileDialog, QSizePolicy, QDialog, QProgressBar, QAbstractItemView,
-    QGridLayout, QToolButton
+    QGridLayout, QToolButton, QStyledItemDelegate, QStyle, QStyleOptionViewItem
 )
 
 from database_manager import db
@@ -151,7 +151,8 @@ def columnas_actividades(usa_2027: bool) -> List[tuple]:
     cols += [("categoria", "Categoría"), ("actividad", "Otras Actividades / Eventos")]
     if usa_2027:
         cols.append(("responsable", "Responsable"))
-    cols.append(("participantes", "Total Participantes"))
+    # 2027: same short header as Capacitaciones (the long one was clipped); earlier periods unchanged (S9)
+    cols.append(("participantes", "Participantes" if usa_2027 else "Total Participantes"))
     if usa_2027:
         cols += [("horas", "Duración (horas)"), ("puntos", "Puntos meta")]
     cols += [("observaciones", "Observaciones"), ("accion", "Acción")]
@@ -208,8 +209,13 @@ MSG_CV_PARTICIPANTE = "Por favor seleccione quién completó el curso (Usuario d
 TITULO_TAB_CURSOS_VIRTUALES = "Cursos Virtuales"
 AVISO_SOLO_LECTURA = "Informe cerrado: los informes anteriores a septiembre 2026 son de solo lectura."
 
+TEXTO_CANCELAR_EDICION = "CANCELAR"
+
 # Registro completo de cada fila (incluye observaciones, que no tienen columna); va en la celda de mes.
 ROL_CV_REGISTRO = Qt.UserRole + 5
+
+# Celda que pide completar un dato («Falta completar» o categoría anterior): la dibuja DelegadoFaltaCompletar
+ROL_FALTA = Qt.UserRole + 6
 
 
 def columnas_cursos_virtuales() -> List[tuple]:
@@ -342,7 +348,13 @@ def _ancho_texto(textos, px: int = 13, negrita: bool = False) -> int:
 
 def ancho_columna_mes() -> int:
     """Ancho de la columna «Mes» de las tablas: cabe «Falta completar» y el mes más largo con el relleno de la celda."""
-    return _ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14
+    return (_ancho_texto(list(metas2027_reglas.MESES) + [TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14
+            + DelegadoFaltaCompletar.ancho_marca())
+
+
+def ancho_columna_falta(minimo: int) -> int:
+    """Ancho de una columna fija de horas: el que ya tenía, o el que pide «Falta completar» (con su punto)."""
+    return max(minimo, _ancho_texto([TEXTO_IMPARTE_FALTANTE], px=14) + 16 + 14 + DelegadoFaltaCompletar.ancho_marca())
 
 
 def hoy_actual() -> date:
@@ -556,6 +568,77 @@ def estilo_flechas_spin(color: str, borde: str) -> str:
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({arriba}); width: 12px; height: 8px; }}
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({abajo}); width: 12px; height: 8px; }}
     """
+
+
+def color_falta_completar(oscuro: bool) -> QColor:
+    """Ámbar de aviso de las celdas «Falta completar» (el de las maquetas); en claro, uno más oscuro que cumple AA."""
+    return QColor("#fbbf24") if oscuro else QColor("#b45309")
+
+
+class DelegadoFaltaCompletar(QStyledItemDelegate):
+    """Dibuja en ámbar, con un punto ● delante, las celdas marcadas con ROL_FALTA; el resto, como siempre.
+
+    Causa de que el color no se viera: la hoja de estilos de las tablas fija `QTableWidget::item { color }`, que
+    en Qt pisa el `setForeground` de cada celda. Aquí el color se resuelve al pintar según el tema vigente
+    (`oscuro`), así que también sigue los cambios de tema sin volver a dibujar las tablas.
+    """
+
+    PADDING_X = 8        # el de `QTableWidget::item { padding: 6px 8px }`
+    PX_MARCA = 9         # tamaño del punto, como en las maquetas
+    SEPARACION = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.oscuro = False
+
+    @classmethod
+    def ancho_marca(cls, fuente: Optional[QFont] = None) -> int:
+        """Ancho que ocupa el punto con su separación."""
+        marca = QFont(fuente or QApplication.font())
+        marca.setPixelSize(cls.PX_MARCA)
+        return QFontMetrics(marca).horizontalAdvance("●") + cls.SEPARACION
+
+    def sizeHint(self, option, index):
+        tam = super().sizeHint(option, index)
+        if index.data(ROL_FALTA):
+            tam.setWidth(tam.width() + self.ancho_marca(option.font))
+        return tam
+
+    def paint(self, painter, option, index):
+        if not index.data(ROL_FALTA):
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        texto = opt.text
+        opt.text = ""
+        widget = opt.widget
+        estilo = widget.style() if widget is not None else QApplication.style()
+        estilo.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)   # fondo, selección y filete de la fila
+
+        rect = opt.rect.adjusted(self.PADDING_X, 0, -self.PADDING_X, 0)
+        fuente = QFont(opt.font)
+        metricas = QFontMetrics(fuente)
+        ancho_marca = self.ancho_marca(fuente)
+        texto = metricas.elidedText(texto, Qt.ElideRight, max(rect.width() - ancho_marca, 0))
+        total = ancho_marca + metricas.horizontalAdvance(texto)
+        alineacion = int(opt.displayAlignment)
+        if alineacion & Qt.AlignHCenter:
+            x = rect.left() + max((rect.width() - total) // 2, 0)
+        elif alineacion & Qt.AlignRight:
+            x = rect.right() - total + 1
+        else:
+            x = rect.left()
+        painter.save()
+        painter.setPen(color_falta_completar(self.oscuro))
+        marca = QFont(fuente)
+        marca.setPixelSize(self.PX_MARCA)
+        painter.setFont(marca)
+        painter.drawText(QRect(x, rect.top(), ancho_marca, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, "●")
+        painter.setFont(fuente)
+        painter.drawText(QRect(x + ancho_marca, rect.top(), rect.right() - x - ancho_marca + 1, rect.height()),
+                         Qt.AlignLeft | Qt.AlignVCenter, texto)
+        painter.restore()
 
 
 class SpinHorasEnteras(QDoubleSpinBox):
@@ -2140,6 +2223,10 @@ class InformeCuatrimestralWidget(QWidget):
         self._chips = {}            # clave de pestaña -> línea «Filtrado por…  ✕ Mostrar todos»
         self._filtros = {clave: None for clave in CLAVES_PESTANA}   # None | ("mes", año, mes) | FILTRO_INCOMPLETOS
 
+        # Pinta las celdas «Falta completar» de las tres tablas (ámbar, según el tema)
+        self._delegado_falta = DelegadoFaltaCompletar(self)
+        self._delegado_falta.oscuro = self.is_dark_mode
+
         self.init_ui()
         self.cargar_datos_infoplaza()
         self.update_theme(self.is_dark_mode)
@@ -2156,24 +2243,24 @@ class InformeCuatrimestralWidget(QWidget):
         self.header_card.setObjectName("HeaderCard")
         
         header_layout = QHBoxLayout(self.header_card)
-        header_layout.setContentsMargins(15, 12, 15, 12)
+        header_layout.setContentsMargins(10, 10, 10, 10)
         header_layout.setSpacing(10)
-        
-        title_box = QVBoxLayout()
+
+        # Izquierda: nombre de la Infoplaza (la ubicación va solo en su tooltip). El aviso de «cargar la base»
+        # solo aparece mientras no hay Infoplaza.
+        title_box = QHBoxLayout()
+        title_box.setSpacing(10)
         self.lbl_titulo = QLabel("📋 Informe Cuatrimestral de Infoplazas")
         self.lbl_titulo.setStyleSheet("font-size: 18px; font-weight: bold;")
-        self.lbl_infoplaza_info = QLabel("Cargando datos de Infoplaza...")
-        self.lbl_infoplaza_info.setStyleSheet("font-size: 15px; color: #0284c7; font-weight: 700;")
+        self.lbl_infoplaza_info = QLabel("")
+        self.lbl_infoplaza_info.setVisible(False)
         title_box.addWidget(self.lbl_titulo)
         title_box.addWidget(self.lbl_infoplaza_info)
-
-        header_layout.addLayout(title_box)
-        header_layout.addStretch()
+        header_layout.addLayout(title_box, 1)   # lo que sobra queda a la izquierda: los controles van a la derecha
 
         # Selector de Año (SpinBox con restricción de Diciembre)
-        self.lbl_anio = QLabel("AÑO DEL REPORTE:")
-        self.lbl_anio.setStyleSheet("font-weight: 700; font-size: 12px;")
-        
+        self.lbl_anio = QLabel("Año")
+
         now = datetime.now()
         current_y = now.year
         current_m = now.month
@@ -2183,11 +2270,11 @@ class InformeCuatrimestralWidget(QWidget):
         self.spin_anio.setRange(2020, max_y)
         self.spin_anio.setValue(min(self.current_anio, max_y))
         self.spin_anio.setObjectName("HighlightSpinBox")
+        self.spin_anio.setFixedWidth(90)   # 4 dígitos + relleno + flechas
         self.spin_anio.valueChanged.connect(self.on_periodo_changed)
 
         # Selector de Cuatrimestre
-        self.lbl_cuat = QLabel("CUATRIMESTRE:")
-        self.lbl_cuat.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self.lbl_cuat = QLabel("Cuatrimestre")
         self.combo_cuat = QComboBox()
         self.combo_cuat.addItem("Enero a abril", 1)
         self.combo_cuat.addItem("Mayo a agosto", 2)
@@ -2196,11 +2283,11 @@ class InformeCuatrimestralWidget(QWidget):
         self.combo_cuat.currentIndexChanged.connect(self.on_periodo_changed)
 
         # Selector de Computadoras (PCs) - Sincronizado en espejo con el Dashboard
-        self.lbl_pcs = QLabel("COMPUTADORAS:")
-        self.lbl_pcs.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self.lbl_pcs = QLabel("Computadoras")
         self.spin_pcs = QSpinBox()
         self.spin_pcs.setRange(1, 100)
         self.spin_pcs.setObjectName("HighlightSpinBox")
+        self.spin_pcs.setFixedWidth(80)    # hasta 3 dígitos + relleno + flechas
         initial_pcs = 6
         if self.main_app and hasattr(self.main_app, 'spin_computadoras'):
             initial_pcs = self.main_app.spin_computadoras.value()
@@ -2210,38 +2297,22 @@ class InformeCuatrimestralWidget(QWidget):
         # Badge de Meta Mensual (idéntico al Dashboard)
         self.lbl_meta_badge = QLabel(f"Meta Mensual: {initial_pcs * 48}")
         self.lbl_meta_badge.setAlignment(Qt.AlignCenter)
-        self.lbl_meta_badge.setStyleSheet("font-size: 13px; font-weight: bold; color: #0284c7; background-color: #e0f2fe; padding: 6px 14px; border-radius: 6px; border: 1px solid #7dd3fc; min-height: 26px;")
 
-        header_layout.addWidget(self.lbl_anio)
-        header_layout.addWidget(self.spin_anio)
-        header_layout.addWidget(self.lbl_cuat)
-        header_layout.addWidget(self.combo_cuat)
-        header_layout.addWidget(self.lbl_pcs)
-        header_layout.addWidget(self.spin_pcs)
+        # Cada etiqueta va a la izquierda de su control, en la misma fila
+        for etiqueta, control in ((self.lbl_anio, self.spin_anio), (self.lbl_cuat, self.combo_cuat),
+                                  (self.lbl_pcs, self.spin_pcs)):
+            control.setFixedHeight(self.ALTO_CAMPO)
+            par = QHBoxLayout()
+            par.setSpacing(5)
+            par.addWidget(etiqueta)
+            par.addWidget(control)
+            header_layout.addLayout(par)
+        self.lbl_meta_badge.setFixedHeight(self.ALTO_CAMPO)
         header_layout.addWidget(self.lbl_meta_badge)
 
         # Botón de Acción Principal (GENERAR INFORME - Estilo Botones Dashboard)
         self.btn_pdf = QPushButton("📄 GENERAR INFORME")
-        self.btn_pdf.setStyleSheet("""
-            QPushButton {
-                background-color: #059669; 
-                color: white; 
-                font-weight: 700; 
-                padding: 6px 18px; 
-                border-radius: 6px; 
-                font-size: 13px;
-                border: 1px solid #059669;
-                min-height: 26px;
-            }
-            QPushButton:hover {
-                background-color: #047857;
-                border-color: #047857;
-            }
-            QPushButton:pressed {
-                background-color: #065f46;
-                border-color: #065f46;
-            }
-        """)
+        self.btn_pdf.setFixedHeight(self.ALTO_CAMPO)
         self.btn_pdf.setCursor(Qt.PointingHandCursor)
         self.btn_pdf.clicked.connect(self.emitir_pdf)
 
@@ -2274,6 +2345,14 @@ class InformeCuatrimestralWidget(QWidget):
         # 2. SECCIONES CON PESTAÑAS (TABS)
         # ---------------------------------------------------------------------
         self.tabs = QTabWidget()
+        # Un QTabBar mide cada pestaña con SU fuente, no con la de la hoja de estilos (`QTabBar::tab { font }`),
+        # que solo se aplica al dibujar: con la fuente normal el ancho reservado queda corto para el texto en
+        # negrita y el borde de la pestaña recorta la primera letra («I. Capacitaciones»). Se le da la misma fuente.
+        fuente_pestanas = QFont(self.tabs.tabBar().font())
+        fuente_pestanas.setPixelSize(13)
+        fuente_pestanas.setBold(True)
+        self.tabs.tabBar().setFont(fuente_pestanas)
+        self.tabs.tabBar().setElideMode(Qt.ElideNone)
 
         # Pestaña 1: Capacitaciones y Cursos
         self.tab_capacitaciones = self._crear_tab_capacitaciones()
@@ -2520,6 +2599,24 @@ class InformeCuatrimestralWidget(QWidget):
 
     ANCHO_AGREGAR = 250
     ALTO_CAMPO = 38
+    PADDING_BOTON = 16      # a cada lado del texto de CANCELAR / ACTUALIZAR
+    SEPARACION_BOTONES = 6
+    TEXTO_ACTUALIZAR = "✔ ACTUALIZAR"
+
+    @classmethod
+    def _ancho_boton(cls, texto: str, px: int) -> int:
+        """Ancho que necesita un botón de la celda AGREGAR: texto en negrita fuerte, relleno y borde de 2 px."""
+        fuente = QFont(QApplication.font())
+        fuente.setPixelSize(px)
+        fuente.setWeight(QFont.ExtraBold)
+        return QFontMetrics(fuente).horizontalAdvance(texto) + 2 * cls.PADDING_BOTON + 4
+
+    @classmethod
+    def _anchos_edicion(cls) -> tuple:
+        """(ancho de CANCELAR, ancho de ACTUALIZAR, ancho de la celda en modo edición)."""
+        cancelar = cls._ancho_boton(TEXTO_CANCELAR_EDICION, 14)
+        actualizar = cls._ancho_boton(cls.TEXTO_ACTUALIZAR, 15)
+        return cancelar, actualizar, max(cls.ANCHO_AGREGAR, cancelar + cls.SEPARACION_BOTONES + actualizar)
 
     def _campo_formulario(self, etiqueta: QLabel, campo: QWidget, ancho: Optional[int] = None,
                           extra: Optional[QWidget] = None) -> QWidget:
@@ -2550,17 +2647,24 @@ class InformeCuatrimestralWidget(QWidget):
         return celda
 
     def _celda_agregar(self, boton_agregar: QPushButton, boton_cancelar: QPushButton) -> QWidget:
-        """Celda de AGREGAR (mismo ancho en las tres pestañas); «Cancelar» solo aparece al editar."""
+        """Celda de AGREGAR (mismo ancho en las tres pestañas).
+
+        Al editar aparece «CANCELAR» y la celda se ensancha lo justo para que ambos botones se lean completos
+        (`_estilo_boton_agregar`); la fila cede ese ancho al campo que se estira (Observaciones, Plataforma…).
+        """
         celda = QWidget()
         fila = QHBoxLayout(celda)
         fila.setContentsMargins(0, 0, 0, 0)
-        fila.setSpacing(6)
+        fila.setSpacing(self.SEPARACION_BOTONES)
         for boton in (boton_cancelar, boton_agregar):
             boton.setFixedHeight(self.ALTO_CAMPO)
-        boton_cancelar.setFixedWidth(100)
+        ancho_cancelar, ancho_actualizar, _ = self._anchos_edicion()
+        boton_cancelar.setFixedWidth(ancho_cancelar)
+        boton_agregar.setMinimumWidth(min(ancho_actualizar, self.ANCHO_AGREGAR))
         fila.addWidget(boton_cancelar)
         fila.addWidget(boton_agregar, 1)
         celda.setFixedWidth(self.ANCHO_AGREGAR)
+        boton_agregar.celda_agregar = celda
         return celda
 
     @staticmethod
@@ -2587,7 +2691,10 @@ class InformeCuatrimestralWidget(QWidget):
 
     def _estilo_boton_agregar(self, boton: QPushButton, color: str, editando: bool):
         """AGREGAR / ACTUALIZAR de las tres pestañas: mismo tamaño y tipografía, cada una con su color."""
-        boton.setText("✔ ACTUALIZAR" if editando else "＋ AGREGAR")
+        boton.setText(self.TEXTO_ACTUALIZAR if editando else "＋ AGREGAR")
+        celda = getattr(boton, "celda_agregar", None)
+        if celda is not None:
+            celda.setFixedWidth(self._anchos_edicion()[2] if editando else self.ANCHO_AGREGAR)
         fondo = "#f59e0b" if editando else color
         boton.setStyleSheet(
             f"QPushButton {{ background-color: {fondo}; color: white; font-weight: 800; font-size: 15px; "
@@ -2598,7 +2705,7 @@ class InformeCuatrimestralWidget(QWidget):
     @staticmethod
     def _estilo_boton_cancelar(boton: QPushButton):
         boton.setStyleSheet(
-            "QPushButton { background-color: #64748b; color: white; font-weight: bold; font-size: 14px; "
+            "QPushButton { background-color: #64748b; color: white; font-weight: 800; font-size: 14px; "
             "border: 2px solid transparent; border-radius: 8px; }"
             "QPushButton:hover { border-color: rgba(255, 255, 255, 0.45); }")
 
@@ -2650,7 +2757,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.btn_add_cap.clicked.connect(self.agregar_capacitacion)
         self._estilo_boton_agregar(self.btn_add_cap, "#10b981", editando=False)
 
-        self.btn_cancelar_edit_cap = QPushButton("✕ Cancelar")
+        self.btn_cancelar_edit_cap = QPushButton(TEXTO_CANCELAR_EDICION)
         self._estilo_boton_cancelar(self.btn_cancelar_edit_cap)
         self.btn_cancelar_edit_cap.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_cap.clicked.connect(self._cancelar_edicion_cap)
@@ -2682,6 +2789,7 @@ class InformeCuatrimestralWidget(QWidget):
 
         # Tabla de Capacitaciones
         self.table_cap = QTableWidget()
+        self.table_cap.setItemDelegate(self._delegado_falta)
         self._cap_cols = {}
         self._cap_usa_2027 = None
         self._configurar_tabla_cap(self._periodo_usa_reglas_2027())
@@ -3099,7 +3207,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.btn_add_act.clicked.connect(self.agregar_actividad)
         self._estilo_boton_agregar(self.btn_add_act, "#8b5cf6", editando=False)
 
-        self.btn_cancelar_edit_act = QPushButton("✕ Cancelar")
+        self.btn_cancelar_edit_act = QPushButton(TEXTO_CANCELAR_EDICION)
         self._estilo_boton_cancelar(self.btn_cancelar_edit_act)
         self.btn_cancelar_edit_act.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_act.clicked.connect(self._cancelar_edicion_act)
@@ -3136,6 +3244,7 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self._chips["actividades"])
 
         self.table_act = QTableWidget()
+        self.table_act.setItemDelegate(self._delegado_falta)
         self._act_cols = {}
         self._act_usa_2027 = None
         self._configurar_tabla_act(self._periodo_usa_reglas_2027())
@@ -3181,7 +3290,7 @@ class InformeCuatrimestralWidget(QWidget):
         modos = {
             "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "actividad": (QHeaderView.Stretch, None), "responsable": (QHeaderView.ResizeToContents, None),
-            "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, 130),
+            "participantes": (QHeaderView.Fixed, 140), "horas": (QHeaderView.Fixed, ancho_columna_falta(130)),
             "puntos": (QHeaderView.Fixed, 105), "observaciones": (QHeaderView.Stretch, None),
             "accion": (QHeaderView.Fixed, 125),
         }
@@ -3271,7 +3380,7 @@ class InformeCuatrimestralWidget(QWidget):
         self.btn_add_cv.setCursor(Qt.PointingHandCursor)
         self.btn_add_cv.clicked.connect(self.agregar_curso_virtual)
 
-        self.btn_cancelar_edit_cv = QPushButton("✕ Cancelar")
+        self.btn_cancelar_edit_cv = QPushButton(TEXTO_CANCELAR_EDICION)
         self._estilo_boton_cancelar(self.btn_cancelar_edit_cv)
         self.btn_cancelar_edit_cv.setCursor(Qt.PointingHandCursor)
         self.btn_cancelar_edit_cv.clicked.connect(self._cancelar_edicion_cv)
@@ -3300,6 +3409,7 @@ class InformeCuatrimestralWidget(QWidget):
         layout.addWidget(self._chips["virtuales"])
 
         self.table_cv = QTableWidget()
+        self.table_cv.setItemDelegate(self._delegado_falta)
         columnas = columnas_cursos_virtuales()
         self._cv_cols = {clave: i for i, (clave, _) in enumerate(columnas)}
         self.table_cv.setColumnCount(len(columnas))
@@ -3308,7 +3418,8 @@ class InformeCuatrimestralWidget(QWidget):
         modos = {
             "mes": (QHeaderView.Fixed, ancho_columna_mes()), "categoria": (QHeaderView.ResizeToContents, None),
             "curso": (QHeaderView.Stretch, None), "plataforma": (QHeaderView.ResizeToContents, None),
-            "participante": (QHeaderView.ResizeToContents, None), "horas": (QHeaderView.Fixed, 80),
+            "participante": (QHeaderView.ResizeToContents, None),
+            "horas": (QHeaderView.Fixed, ancho_columna_falta(80)),
             "puntos": (QHeaderView.Fixed, 105), "accion": (QHeaderView.Fixed, 125),
         }
         for clave, idx in self._cv_cols.items():
@@ -3397,6 +3508,7 @@ class InformeCuatrimestralWidget(QWidget):
                 item = QTableWidgetItem(texto)
                 falta = texto == TEXTO_IMPARTE_FALTANTE or (clave == "categoria" and es_categoria_anterior(registro["categoria"]))
                 item.setForeground(color_aviso if falta else color_normal)
+                item.setData(ROL_FALTA, True if falta else None)
                 if registro["observaciones"]:
                     item.setToolTip(f"Obs: {registro['observaciones']}")
                 if falta:
@@ -3658,36 +3770,45 @@ class InformeCuatrimestralWidget(QWidget):
                     background-color: {bg_card};
                     border: 1px solid {border_card};
                     border-radius: 10px;
-                    padding: 10px;
+                    padding: 0px;
                 }}
             """)
         self.actualizar_encabezado_titulo()
         
-        # Filtros superioes
+        # Controles del encabezado: letra de 14 px y 38 px de alto, como los campos de los formularios
+        form_borde = "#5b6f8f" if is_dark else "#94a3b8"
+        flecha_spin = "#a3b3ca" if is_dark else "#475569"
         style_filtro = f"""
             QSpinBox, QComboBox {{
-                font-size: 13px; 
-                font-weight: 600; 
-                padding: 5px 10px; 
-                border: 1px solid {input_border}; 
-                border-radius: 6px; 
-                min-height: 26px;
+                font-size: 14px;
+                font-weight: 600;
+                padding: 0px 12px;
+                border: 1px solid {form_borde};
+                border-radius: 8px;
                 background-color: {input_bg};
                 color: {input_fg};
             }}
+            QSpinBox:focus, QComboBox:focus {{ border: 1px solid {"#7dd3fc" if is_dark else "#0284c7"}; }}
+            {estilo_flechas_spin(flecha_spin, form_borde)}
+            {estilo_flecha_combo(flecha_spin)}
+            QSpinBox {{ padding-right: 4px; }}   /* los botones ya restan su ancho al texto: sin doble reserva */
         """
         self.spin_anio.setStyleSheet(style_filtro)
         self.combo_cuat.setStyleSheet(style_filtro)
         self.spin_pcs.setStyleSheet(style_filtro)
-        self.lbl_anio.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
-        self.lbl_cuat.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
-        self.lbl_pcs.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {text_main};")
+        estilo_etiqueta = f"font-weight: 600; font-size: 14px; color: {text_main}; background: transparent;"
+        self.lbl_anio.setStyleSheet(estilo_etiqueta)
+        self.lbl_cuat.setStyleSheet(estilo_etiqueta)
+        self.lbl_pcs.setStyleSheet(estilo_etiqueta)
 
         if hasattr(self, 'lbl_meta_badge'):
             badge_bg = "rgba(2, 132, 199, 0.15)" if is_dark else "#e0f2fe"
             badge_border = "#38bdf8" if is_dark else "#7dd3fc"
             badge_fg = "#38bdf8" if is_dark else "#0284c7"
-            self.lbl_meta_badge.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {badge_fg}; background-color: {badge_bg}; padding: 6px 14px; border-radius: 6px; border: 1px solid {badge_border}; min-height: 26px;")
+            self.lbl_meta_badge.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {badge_fg}; background-color: {badge_bg}; padding: 0px 10px; border-radius: 8px; border: 1px solid {badge_border};")
+
+        if hasattr(self, 'chk_modo_prueba'):
+            self.chk_modo_prueba.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {text_main};")
 
         if hasattr(self, 'btn_pdf'):
             self.btn_pdf.setStyleSheet("""
@@ -3695,11 +3816,10 @@ class InformeCuatrimestralWidget(QWidget):
                     background-color: #059669; 
                     color: white; 
                     font-weight: 700; 
-                    padding: 6px 18px; 
-                    border-radius: 6px; 
-                    font-size: 13px;
+                    padding: 0px 16px; 
+                    border-radius: 8px; 
+                    font-size: 14px;
                     border: 1px solid #059669;
-                    min-height: 26px;
                 }
                 QPushButton:hover {
                     background-color: #047857;
@@ -3725,7 +3845,7 @@ class InformeCuatrimestralWidget(QWidget):
             QTabBar::tab {{
                 font-size: 13px;
                 font-weight: bold;
-                padding: 7px 12px;
+                padding: 7px 14px;
                 background-color: {tab_bg_unselected};
                 color: {text_sub};
                 border: 1px solid {tab_border};
@@ -3811,7 +3931,7 @@ class InformeCuatrimestralWidget(QWidget):
         lbl_style = f"color: {text_main}; font-size: 13px;"
         if hasattr(self, 'lbl_srv_info'):
             self.lbl_srv_info.setStyleSheet(f"color: {text_main}; font-size: 14px;")
-        for lbl in [getattr(self, 'lbl_pcs', None), getattr(self, 'lbl_asoc_nom', None), getattr(self, 'lbl_asoc_ced', None),
+        for lbl in [getattr(self, 'lbl_asoc_nom', None), getattr(self, 'lbl_asoc_ced', None),
                     getattr(self, 'lbl_dinam_nom', None), getattr(self, 'lbl_dinam_ced', None)]:
             if lbl: lbl.setStyleSheet(lbl_style)
 
@@ -3843,7 +3963,7 @@ class InformeCuatrimestralWidget(QWidget):
         """
         for inp in [getattr(self, 'txt_asociado_nombre', None), getattr(self, 'txt_asociado_cedula', None),
                     getattr(self, 'txt_dinamizador_nombre', None), getattr(self, 'txt_dinamizador_cedula', None),
-                    getattr(self, 'txt_obs_generales', None), getattr(self, 'spin_pcs', None)]:
+                    getattr(self, 'txt_obs_generales', None)]:
             if inp: inp.setStyleSheet(input_style)
 
         # Campos de los formularios de I., II. y Cursos Virtuales: letra de 15 px y 38 px de alto
@@ -3926,6 +4046,12 @@ class InformeCuatrimestralWidget(QWidget):
                 tbl.setStyleSheet(table_style)
                 tbl.verticalHeader().setVisible(False)
                 tbl.verticalHeader().setDefaultSectionSize(40)
+
+        # «Falta completar»: el delegado resuelve el ámbar al pintar, así que basta con avisarle del tema
+        self._delegado_falta.oscuro = is_dark
+        for tbl in (self.table_cap, self.table_act, getattr(self, 'table_cv', None)):
+            if tbl:
+                tbl.viewport().update()
 
         # Re-aplicar estilización visual a los CheckBoxes de Servicios
         if hasattr(self, 'table_srv') and self.table_srv:
@@ -4063,13 +4189,11 @@ class InformeCuatrimestralWidget(QWidget):
             self._llenar_combo_meses_act()
 
     def actualizar_encabezado_titulo(self):
-        """Actualiza el título principal y subtítulo del encabezado con formato dinámico acordado."""
+        """Actualiza el nombre de la Infoplaza del encabezado: «613 - El Carate»; la ubicación va en su tooltip."""
         is_dark = getattr(self, 'is_dark_mode', False)
         text_main = "#f8fafc" if is_dark else "#0f172a"
         text_sub = "#94a3b8" if is_dark else "#64748b"
-        accent_color = "#38bdf8" if is_dark else "#0284c7"
 
-        # 1. Construir Línea 1: 186 - La Pasera (Guararé, Los Santos)
         num = self.infoplaza_id or ""
         nombre = ""
         ubicacion = ""
@@ -4079,10 +4203,7 @@ class InformeCuatrimestralWidget(QWidget):
             nombre = self.infoplaza_info.get('nombre') or ''
             dist = self.infoplaza_info.get('distrito') or ''
             prov = self.infoplaza_info.get('provincia') or ''
-            if dist and prov:
-                ubicacion = f"({dist}, {prov})"
-            elif prov or dist:
-                ubicacion = f"({prov or dist})"
+            ubicacion = ", ".join(parte for parte in (dist, prov) if parte)
 
         if num and nombre:
             linea_1_main = f"{num} - {nombre}"
@@ -4093,31 +4214,16 @@ class InformeCuatrimestralWidget(QWidget):
         else:
             linea_1_main = "Catálogo Infoplazas"
 
-        if ubicacion:
-            html_linea_1 = f'<span style="font-size: 20px; font-weight: bold; color: {text_main};">{linea_1_main}</span> <span style="font-size: 14px; font-weight: normal; color: {text_sub};">{ubicacion}</span>'
-        else:
-            html_linea_1 = f'<span style="font-size: 20px; font-weight: bold; color: {text_main};">{linea_1_main}</span>'
-
         if hasattr(self, 'lbl_titulo'):
-            self.lbl_titulo.setText(html_linea_1)
+            self.lbl_titulo.setText(
+                f'<span style="font-size: 18px; font-weight: bold; color: {text_main};">{linea_1_main}</span>')
+            self.lbl_titulo.setToolTip(ubicacion)
 
-        # 2. Construir Línea 2: Informe Cuatrimestral - Mayo a Agosto 2026
-        cuat_map = {
-            1: "Enero a Abril",
-            2: "Mayo a Agosto",
-            3: "Septiembre a Diciembre"
-        }
-        cuat_val = getattr(self, 'current_cuatrimestre', 1)
-        rango_meses = cuat_map.get(cuat_val, "Enero a Abril")
-        anio_val = getattr(self, 'current_anio', datetime.now().year)
-
-        linea_2_text = f"Informe Cuatrimestral - {rango_meses} {anio_val}"
-        if not self.infoplaza_id:
-            linea_2_text += " (Carga primero la base de datos)"
-
+        # Sin Infoplaza cargada se conserva la indicación de siempre, al lado del nombre
         if hasattr(self, 'lbl_infoplaza_info'):
-            self.lbl_infoplaza_info.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {accent_color};")
-            self.lbl_infoplaza_info.setText(linea_2_text)
+            self.lbl_infoplaza_info.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {text_sub};")
+            self.lbl_infoplaza_info.setText("(Carga primero la base de datos)")
+            self.lbl_infoplaza_info.setVisible(not self.infoplaza_id)
 
     def on_periodo_changed(self):
         """Se activa al cambiar Año o Cuatrimestre."""
@@ -4560,6 +4666,7 @@ class InformeCuatrimestralWidget(QWidget):
                     item_i.setToolTip(tip_cap)
                     if imparte_real is None:
                         item_i.setForeground(color_aviso)
+                        item_i.setData(ROL_FALTA, True)
                         item_i.setToolTip(TOOLTIP_IMPARTE_FALTANTE)
                     total_pts, desglose_pts = puntos_meta_capacitacion(
                         {"categoria": c, "horas": h, "imparte": imparte_real})
@@ -4574,6 +4681,7 @@ class InformeCuatrimestralWidget(QWidget):
                     self.table_cap.setItem(row, col["puntos"], item_pts)
                     if es_categoria_anterior(c):
                         item_c.setForeground(color_aviso)
+                        item_c.setData(ROL_FALTA, True)
                         item_c.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR)
 
                 # Botón Edit
@@ -5277,6 +5385,7 @@ class InformeCuatrimestralWidget(QWidget):
                     def celda_texto(texto, falta, centrada=False):
                         item = QTableWidgetItem(texto)
                         item.setForeground(color_aviso if falta else color_normal)
+                        item.setData(ROL_FALTA, True if falta else None)
                         item.setToolTip(TOOLTIP_CAMPO_ACTIVIDAD_FALTANTE if falta else tip_act)
                         if centrada:
                             item.setTextAlignment(Qt.AlignCenter)
@@ -5296,6 +5405,7 @@ class InformeCuatrimestralWidget(QWidget):
                     self.table_act.setItem(row, col["puntos"], item_pts)
                     if es_categoria_anterior(cat, "ACTIVIDAD"):
                         item_cat.setForeground(color_aviso)
+                        item_cat.setData(ROL_FALTA, True)
                         item_cat.setToolTip(TOOLTIP_CATEGORIA_ANTERIOR)
 
                 # Botón Edit

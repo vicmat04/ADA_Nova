@@ -2,7 +2,8 @@
 
 Genera en esta carpeta, en tema oscuro (con --claro, tema claro y sufijo «-claro»):
   impl-cap.png, impl-act.png, impl-cv.png, impl-cap-filtro-sep.png, impl-cap-aviso.png,
-  impl-srv.png (III. Servicios) e impl-est.png (IV. Estadísticas)
+  impl-srv.png (III. Servicios), impl-est.png (IV. Estadísticas), impl-header.png (encabezado superior) e
+  impl-cap-edicion.png / impl-act-edicion.png / impl-cv-edicion.png (modo edición: CANCELAR y ✔ ACTUALIZAR)
 
 No toca la red ni la base real: `db` y `supabase_manager` del módulo se reemplazan por mocks, el APPDATA es
 temporal y no se lee supabase_credentials.json. Uso (desde la raíz del proyecto):
@@ -130,7 +131,8 @@ def crear_widget(oscuro: bool, ancho: int):
         p.start()
     w = informe.InformeCuatrimestralWidget()
     w.infoplaza_id = "613"
-    w.lbl_infoplaza_info.setText("613 - El Carate · Informe Cuatrimestral · Septiembre a Diciembre 2026")
+    w.infoplaza_info = {"numero": 613, "nombre": "El Carate", "distrito": "Las Tablas", "provincia": "Los Santos"}
+    w.actualizar_encabezado_titulo()
     w.cargar_informe_actual()
     w.update_theme(oscuro)
     w.resize(ancho, 950)
@@ -159,7 +161,20 @@ def main():
         w.grab().save(str(ruta))
         print("guardado", ruta)
 
+    def foto_encabezado(nombre):
+        pausa()
+        ruta = DESTINO / f"{nombre}{sufijo}.png"
+        w.header_card.grab().save(str(ruta))
+        print("guardado", ruta)
+
+    def foto_edicion(nombre, pestana, tabla, columna, manejador, cancelar):
+        w.tabs.setCurrentWidget(pestana)
+        manejador(tabla.model().index(0, columna))
+        foto(nombre)
+        cancelar.click()
+
     pausa()
+    foto_encabezado("impl-header")
     w.tabs.setCurrentWidget(w.tab_capacitaciones)
     foto("impl-cap")
     w.tira_capacitaciones.tarjetas()[0].click()
@@ -170,6 +185,12 @@ def main():
     foto("impl-act")
     w.tabs.setCurrentWidget(w.tab_cursos_virtuales)
     foto("impl-cv")
+    foto_edicion("impl-cap-edicion", w.tab_capacitaciones, w.table_cap, w._cap_cols["tema"],
+                 w._on_table_cap_double_clicked, w.btn_cancelar_edit_cap)
+    foto_edicion("impl-act-edicion", w.tab_actividades, w.table_act, w._act_cols["actividad"],
+                 w._on_table_act_double_clicked, w.btn_cancelar_edit_act)
+    foto_edicion("impl-cv-edicion", w.tab_cursos_virtuales, w.table_cv, w._cv_cols["curso"],
+                 w._on_table_cv_double_clicked, w.btn_cancelar_edit_cv)
     w.tabs.setCurrentWidget(w.tab_servicios)
     foto("impl-srv")
     w.tabs.setCurrentWidget(w.tab_rendimiento)
