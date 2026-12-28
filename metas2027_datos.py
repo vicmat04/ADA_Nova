@@ -1,0 +1,224 @@
+"""Metas 2027 Etapa 2 (T2): acceso de solo lectura a los datos de las vistas nacional / acumulado.
+
+Sin UI. Entrega los datos con la forma que espera `metas2027_evaluacion` (T1):
+  * registros por Infoplaza: ``{numero: {"capacitaciones": [...], "virtuales": [...], "actividades": [...]}}``
+  * catálogo: ``[{"numero", "nombre", "regional", "cerrada"}]``
+
+Solo lee. Supabase: únicamente GET (``CuatrimestralSupabaseManager.fetch_all`` / ``_request`` con GET), con
+descarga paginada que rechaza resultados incompletos: ante cualquier error se devuelve ``(None, error)``,
+nunca datos parciales. Datos locales: solo lectura de ``database_manager`` (D14).
+
+Meses (D7/D8): de septiembre 2026 hasta el mes de «hoy» (que siempre se pasa de fuera); cada mes se
+descarga con el cuatrimestre que lo contiene (1 = ene-abr, 2 = may-ago, 3 = sep-dic), igual que la tira de
+meses de Etapa 1 (`metas2027_reglas.meses_evaluados` + `cuatrimestre_de_mes`).
+
+API pública para la UI (T5-T8)
+------------------------------
+    periodos_hasta(hoy)                               -> [(año, cuatrimestre)]
+    catalogo_infoplazas(manager=None)                 -> (lista, error)
+    agrupar_por_infoplaza(registros_por_compromiso)   -> {numero: {compromiso: [registros]}}
+    cargar_nacional(hoy, manager=None)                -> (DatosNacionales | None, error)
+    cargar_infoplaza(numero, hoy, locales=None, manager=None) -> (registros | None, error)
+    registros_locales(infoplaza_id, año, cuatrimestre, db=None) -> registros   (forma de T1, con `anio`)
+    CargaNacionalThread(hoy, manager=None)            -> QThread; señal datos_listos(datos | None, error)
+    CargaInfoplazaThread(numero, hoy, locales=None, manager=None)  -> ídem
+"""
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from PyQt5.QtCore import QThread, pyqtSignal
+
+import metas2027_evaluacion as evaluacion
+import metas2027_reglas as reglas
+from cuatrimestral_supabase_manager import TABLAS_METAS2027
+
+Periodo = Tuple[int, int]      # (año, cuatrimestre)
+CLAVES = tuple(TABLAS_METAS2027)       # capacitaciones, virtuales, actividades
+
+
+# ---------------------------------------------------------------------------
+# Períodos
+# ---------------------------------------------------------------------------
+def periodos_hasta(hoy: date) -> List[Periodo]:
+    """(año, cuatrimestre) que cubren septiembre 2026 .. mes de `hoy`, sin repetir y en orden."""
+    periodos: List[Periodo] = []
+    for anio, mes in reglas.meses_evaluados(hoy):
+        par = (anio, reglas.cuatrimestre_de_mes(mes))
+        if par not in periodos:
+            periodos.append(par)
+    return periodos
+
+
+def _manager(manager=None):
+    if manager is not None:
+        return manager
+    from cuatrimestral_supabase_manager import supabase_manager
+    return supabase_manager
+
+
+# ---------------------------------------------------------------------------
+# Catálogo
+# ---------------------------------------------------------------------------
+def catalogo_infoplazas(manager=None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Catálogo de Infoplazas con `numero`, `nombre`, `regional` y `cerrada`.
+
+    Usa `get_infoplazas_by_regional('')` (caché en memoria del manager). «Cerrada» se detecta con la misma
+    regla del Consolidado Nacional (`export_consolidado_nacional.motivo_cierre`: estado o nombre con
+    cerrad/inactiv/baja/definitiv).
+    """
+    from export_consolidado_nacional import motivo_cierre
+    filas, err = _manager(manager).get_infoplazas_by_regional("")
+    if err:
+        return [], err
+    catalogo = []
+    for info in filas:
+        catalogo.append({"numero": info.get("numero"), "nombre": info.get("nombre") or "",
+                         "regional": info.get("regional") or "", "cerrada": bool(motivo_cierre(info))})
+    return catalogo, None
+
+
+# ---------------------------------------------------------------------------
+# Agrupación
+# ---------------------------------------------------------------------------
+def _numero(valor: Any) -> Optional[int]:
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+def agrupar_por_infoplaza(registros: Mapping[str, List[Dict[str, Any]]]) -> Dict[int, Dict[str, List[Dict[str, Any]]]]:
+    """Agrupa los registros por `infoplaza_numero` (int); cada Infoplaza con registros trae las tres claves.
+
+    Las filas sin número de Infoplaza válido se omiten. Las Infoplazas sin registros no aparecen
+    (T1 las trata como vacías).
+    """
+    grupos: Dict[int, Dict[str, List[Dict[str, Any]]]] = {}
+    for clave in CLAVES:
+        for fila in registros.get(clave) or []:
+            numero = _numero(fila.get("infoplaza_numero"))
+            if numero is None:
+                continue
+            grupo = grupos.setdefault(numero, {c: [] for c in CLAVES})
+            grupo[clave].append(fila)
+    return grupos
+
+
+# ---------------------------------------------------------------------------
+# Cargadores (red: Supabase, solo lectura)
+# ---------------------------------------------------------------------------
+@dataclass
+class DatosNacionales:
+    infoplazas: List[Dict[str, Any]]
+    registros: Dict[int, Dict[str, List[Dict[str, Any]]]]
+    periodos: List[Periodo] = field(default_factory=list)
+
+
+def cargar_nacional(hoy: date, manager=None) -> Tuple[Optional[DatosNacionales], Optional[str]]:
+    """Catálogo + registros de todas las Infoplazas de septiembre 2026 al mes de `hoy`.
+
+    Bloqueante (pensado para correr en `CargaNacionalThread`). Devuelve (None, error) si el catálogo o
+    cualquier descarga falla o llega incompleta.
+    """
+    manager = _manager(manager)
+    catalogo, err = catalogo_infoplazas(manager)
+    if err:
+        return None, err
+    periodos = periodos_hasta(hoy)
+    por_clave: Dict[str, List[Dict[str, Any]]] = {}
+    for clave in CLAVES:
+        filas, err = manager.get_registros_metas2027(clave, periodos)
+        if err:
+            return None, err
+        por_clave[clave] = filas
+    return DatosNacionales(catalogo, agrupar_por_infoplaza(por_clave), periodos), None
+
+
+def cargar_infoplaza(numero: int, hoy: date, locales: Optional[Mapping[Periodo, Mapping[str, List[Dict[str, Any]]]]] = None,
+                     manager=None) -> Tuple[Optional[Dict[str, List[Dict[str, Any]]]], Optional[str]]:
+    """Registros de una Infoplaza (forma de T1) de septiembre 2026 al mes de `hoy`.
+
+    `locales`: ``{(año, cuatrimestre): registros_locales(...)}``; esos períodos salen de lo local (D14) y no se
+    descargan; el resto, de Supabase. Devuelve (None, error) ante cualquier fallo.
+    """
+    manager = _manager(manager)
+    locales = locales or {}
+    resultado: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CLAVES}
+    for periodo in periodos_hasta(hoy):
+        if periodo in locales:
+            for clave in CLAVES:
+                resultado[clave].extend(locales[periodo].get(clave) or [])
+            continue
+        for clave in CLAVES:
+            filas, err = manager.get_registros_metas2027(clave, [periodo], infoplaza_numero=numero)
+            if err:
+                return None, err
+            resultado[clave].extend(filas)
+    return resultado, None
+
+
+# ---------------------------------------------------------------------------
+# Datos locales (D14)
+# ---------------------------------------------------------------------------
+_CAMPO_LOCAL = {"capacitaciones": "capacitaciones", "virtuales": "cursos_virtuales", "actividades": "otras_actividades"}
+
+
+def registros_locales(infoplaza_id, anio: int, cuatrimestre: int, db=None) -> Dict[str, List[Dict[str, Any]]]:
+    """Registros de la Infoplaza cargada, de las tablas locales, con la forma de T1 y `anio` puesto.
+
+    Solo lee (`get_informe_cuatrimestral_local`). Los registros locales no siempre traen el año:
+    `metas2027_evaluacion.con_anio` lo rellena (copias; no se muta lo leído).
+    """
+    if db is None:
+        from database_manager import db as db_global
+        db = db_global
+    informe = db.get_informe_cuatrimestral_local(str(infoplaza_id), int(anio), int(cuatrimestre)) or {}
+    return {clave: evaluacion.con_anio(informe.get(campo) or [], int(anio)) for clave, campo in _CAMPO_LOCAL.items()}
+
+
+# ---------------------------------------------------------------------------
+# Hilos (la UI solo se conecta a la señal)
+# ---------------------------------------------------------------------------
+class _CargaThread(QThread):
+    """Ejecuta una carga bloqueante fuera del hilo de la UI y emite (datos | None, error)."""
+    datos_listos = pyqtSignal(object, str)
+
+    def _cargar(self):
+        raise NotImplementedError
+
+    def run(self):
+        resultado, error = None, ""
+        try:
+            resultado, err = self._cargar()
+            if err or resultado is None:
+                resultado, error = None, str(err or "sin datos")
+        except Exception as exc:
+            resultado, error = None, str(exc) or exc.__class__.__name__
+        self.datos_listos.emit(resultado, error)
+
+
+class CargaNacionalThread(_CargaThread):
+    """Carga nacional (`cargar_nacional`) en segundo plano."""
+
+    def __init__(self, hoy: date, manager=None, parent=None):
+        super().__init__(parent)
+        self.hoy = hoy
+        self.manager = manager
+
+    def _cargar(self):
+        return cargar_nacional(self.hoy, self.manager)
+
+
+class CargaInfoplazaThread(_CargaThread):
+    """Carga de una Infoplaza (`cargar_infoplaza`) en segundo plano."""
+
+    def __init__(self, numero: int, hoy: date, locales=None, manager=None, parent=None):
+        super().__init__(parent)
+        self.numero = numero
+        self.hoy = hoy
+        self.locales = locales
+        self.manager = manager
+
+    def _cargar(self):
+        return cargar_infoplaza(self.numero, self.hoy, self.locales, self.manager)

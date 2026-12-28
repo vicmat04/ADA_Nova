@@ -57,6 +57,20 @@ def _texto_opcional(val: Any) -> Optional[str]:
     return texto or None
 
 
+# Metas 2027 (Etapa 2): tablas y columnas que necesita la evaluación mensual (metas2027_evaluacion).
+# Solo se piden estas columnas; `anio` y `cuatrimestre` permiten ubicar cada registro en su mes.
+TABLAS_METAS2027 = {
+    "capacitaciones": "informe_capacitaciones",
+    "virtuales": "informe_cursos_virtuales",
+    "actividades": "informe_otras_actividades",
+}
+_COLUMNAS_COMUNES_METAS2027 = ("infoplaza_numero", "anio", "cuatrimestre", "mes", "categoria", "horas")
+COLUMNAS_METAS2027 = {
+    "capacitaciones": _COLUMNAS_COMUNES_METAS2027 + ("tema", "imparte"),
+    "virtuales": _COLUMNAS_COMUNES_METAS2027 + ("curso", "participante"),
+    "actividades": _COLUMNAS_COMUNES_METAS2027 + ("actividad", "responsable"),
+}
+
 COLUMNAS_NUEVAS_CAPACITACIONES = ("imparte",)
 COLUMNAS_NUEVAS_ACTIVIDADES = ("mes", "horas", "responsable")
 
@@ -723,6 +737,36 @@ class CuatrimestralSupabaseManager:
         if err:
             return [], err
         return res if isinstance(res, list) else [], None
+
+    # =========================================================================
+    # METAS 2027 · ETAPA 2: LECTURA NACIONAL (SOLO GET, PAGINADA)
+    # =========================================================================
+
+    def get_registros_metas2027(self, clave: str, periodos, infoplaza_numero: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Registros de un compromiso («capacitaciones», «virtuales» o «actividades») de varios períodos.
+
+        `periodos`: iterable de (año, cuatrimestre). Descarga paginada con `fetch_all`, solo las columnas
+        que usa la evaluación (`COLUMNAS_METAS2027`); si un período falla o llega incompleto devuelve
+        ([], error) y nunca datos parciales. `infoplaza_numero` limita la consulta a una Infoplaza.
+        Solo lee: nunca escribe en Supabase.
+        """
+        tabla = TABLAS_METAS2027[clave]
+        columnas = ",".join(COLUMNAS_METAS2027[clave])
+        filas: List[Dict[str, Any]] = []
+        for anio, cuatrimestre in periodos:
+            query = f"select={columnas}&anio=eq.{int(anio)}&cuatrimestre=eq.{int(cuatrimestre)}"
+            if infoplaza_numero is not None:
+                query += f"&infoplaza_numero=eq.{int(infoplaza_numero)}"
+            query += "&order=infoplaza_numero.asc,orden.asc"
+            parcial, err = self.fetch_all(tabla, query)
+            if err:
+                return [], err
+            filas.extend(parcial)
+        return filas, None
+
+    def get_all_cursos_virtuales(self, anio: int, cuatrimestre: int) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Descarga (paginada) los cursos virtuales de un cuatrimestre a nivel nacional."""
+        return self.get_registros_metas2027("virtuales", [(anio, cuatrimestre)])
 
 # Instancia global por defecto
 supabase_manager = CuatrimestralSupabaseManager()
