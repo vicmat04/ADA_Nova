@@ -22,10 +22,15 @@ API pública para la UI (T5-T8)
     registros_locales(infoplaza_id, año, cuatrimestre, db=None) -> registros   (forma de T1, con `anio`)
     CargaNacionalThread(hoy, manager=None)            -> QThread; señal datos_listos(datos | None, error)
     CargaInfoplazaThread(numero, hoy, locales=None, manager=None)  -> ídem
+
+Histórico 2025-26 (T3/T9, copia fija en Supabase; solo GET)
+-----------------------------------------------------------
+    HISTORICO_TABLA, HISTORICO_METAS, HISTORICO_MESES        constantes del cierre 2025-26
+    cargar_historico(manager=None, infoplaza_numero=None)    -> (filas | None, error)
 """
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
@@ -175,6 +180,66 @@ def registros_locales(infoplaza_id, anio: int, cuatrimestre: int, db=None) -> Di
         db = db_global
     informe = db.get_informe_cuatrimestral_local(str(infoplaza_id), int(anio), int(cuatrimestre)) or {}
     return {clave: evaluacion.con_anio(informe.get(campo) or [], int(anio)) for clave, campo in _CAMPO_LOCAL.items()}
+
+
+# ---------------------------------------------------------------------------
+# Histórico 2025-26 (copia fija en Supabase; D9 «Google Sheets (ResultadoMetas)»)
+# ---------------------------------------------------------------------------
+HISTORICO_TABLA = "metas_historico_2025_2026"
+
+
+class HistoricoMeta(NamedTuple):
+    """Una meta del Acuerdo de Metas 2025-26, tal como cerró (columnas de «ResultadoMetas» / «Metas»)."""
+    clave: str          # prefijo de las columnas `<clave>_valor` y `<clave>_logrado` en la tabla
+    columna_hoja: str   # encabezado normalizado en «ResultadoMetas» y nombre en la hoja «Metas»
+    nombre: str         # nombre visible (metas_config.ACTIVIDADES)
+    peso: float         # puntos que vale (la hoja «Metas», columna Porcentaje)
+    meta_total: float   # cantidad que cumple la meta (la hoja «Metas», columna Total)
+    bonus: bool = False
+
+
+# Orden de `metas_config.ACTIVIDADES`; pesos y totales congelados al cierre (ago 2026).
+HISTORICO_METAS: Tuple[HistoricoMeta, ...] = (
+    HistoricoMeta("pv_usuario", "P.V. USUARIO", "Plataformas Virtuales - Usuarios", 10, 100),
+    HistoricoMeta("pv_dinamizador", "P.V. DINAMIZADOR", "Plataformas Virtuales - Dinamizador", 10, 20),
+    HistoricoMeta("virtuales", "VIRTUALES", "Capacitaciones Internas Virtuales", 15, 50),
+    HistoricoMeta("otras_capacit", "Otras CAPACIT.", "Capacitaciones Usuarios", 15, 20),
+    HistoricoMeta("otras_actividades", "Otras Actividades", "Otras Actividades Usuarios", 10, 20),
+    HistoricoMeta("rs_publicar", "RS-Publicar", "Redes Sociales - Publicaciones", 7.5, 150),
+    HistoricoMeta("rs_compartir", "RS-Compartir", "Redes Sociales - Compartir", 7.5, 150),
+    HistoricoMeta("mesas", "Mesas", "Mesas de Transformación", 15, 3),
+    HistoricoMeta("buenas_acciones", "Buenas Acciones", "Día de las Buenas Acciones", 5, 1),
+    HistoricoMeta("dia_internet", "DÍA DEL INTERNET", "Día del Internet", 5, 1),
+    HistoricoMeta("bonus", "BONUS", "Especialidad (Bonus) ⭐", 10, 1, bonus=True),
+)
+
+# (sufijo de columna `reporte_<sufijo>`, encabezado en la hoja): meses del período nov 2025 - ago 2026.
+HISTORICO_MESES: Tuple[Tuple[str, str], ...] = (
+    ("2025_11", "Noviembre"), ("2025_12", "Diciembre"), ("2026_01", "Enero"), ("2026_02", "Febrero"),
+    ("2026_03", "Marzo"), ("2026_04", "Abril"), ("2026_05", "Mayo"), ("2026_06", "Junio"),
+    ("2026_07", "Julio"), ("2026_08", "Agosto"),
+)
+
+
+def cargar_historico(manager=None, infoplaza_numero=None) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+    """Filas de `metas_historico_2025_2026` (una por Infoplaza), ordenadas por número. Solo GET.
+
+    Con `infoplaza_numero` trae solo esa Infoplaza (lista vacía si no estuvo en el cierre). Sin él, una
+    tabla vacía es un error («falta importar»), no datos en blanco. Ante cualquier fallo o descarga
+    incompleta devuelve (None, error), nunca datos parciales.
+    """
+    consulta = "select=*&order=infoplaza_numero.asc"
+    if infoplaza_numero is not None:
+        numero = _numero(infoplaza_numero)
+        if numero is None:
+            return None, f"{HISTORICO_TABLA}: número de Infoplaza inválido"
+        consulta += f"&infoplaza_numero=eq.{numero}"
+    filas, err = _manager(manager).fetch_all(HISTORICO_TABLA, consulta)
+    if err:
+        return None, err
+    if not filas and infoplaza_numero is None:
+        return None, f"{HISTORICO_TABLA}: la tabla está vacía (falta importar el histórico 2025-26)"
+    return filas, None
 
 
 # ---------------------------------------------------------------------------
