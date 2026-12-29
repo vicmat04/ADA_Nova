@@ -553,7 +553,7 @@ class ResultadoAcumulado:
     n_infoplazas: int
     promedio_decimas: Optional[int]
     con_100: int                     # promedio ≥ 100 % (inalcanzable hoy)
-    bajo: int                        # promedio en banda roja
+    bajo: int                        # promedio en banda roja, sin contar las que no tienen registros en el rango
 
     @property
     def promedio(self) -> Optional[float]:
@@ -582,4 +582,5 @@ def acumulado_infoplazas(infoplazas: Iterable[Mapping[str, Any]],
     return ResultadoAcumulado(
         meses=meses, filas=filas, n_infoplazas=len(filas), promedio_decimas=media_decimas(promedios),
         con_100=sum(p >= CIEN_DECIMAS for p in promedios),
-        bajo=sum(banda_decimas(p) == "rojo" for p in promedios))
+        # Same rule as the national view (L19): Infoplazas with no records in the range are not «bajo».
+        bajo=sum(banda_decimas(f.acumulado.promedio_decimas) == "rojo" and f.acumulado.con_datos > 0 for f in filas))

@@ -467,7 +467,7 @@ class AcumuladoNacionalTests(unittest.TestCase):
         self.assertEqual(r.n_infoplazas, 3)
         self.assertEqual(r.promedio, 5.1)          # (12.5 + 2.9 + 0) / 3 = 5.13 → 5.1
         self.assertEqual(r.con_100, 0)
-        self.assertEqual(r.bajo, 3)                # promedio en banda roja
+        self.assertEqual(r.bajo, 2)                # L19: red-band average, excluding Infoplazas without records in the range
 
     def test_range_and_regional_filter(self):
         r = E.acumulado_infoplazas([A, B, C, D], self.datos(), HOY, desde=(2026, 10), hasta=(2026, 12),

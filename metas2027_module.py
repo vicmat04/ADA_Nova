@@ -1686,7 +1686,7 @@ class VistaAcumulado(_VistaRango):
             self._kpi("maximo", f"Al máximo posible ({int(evaluacion.MAXIMO)} %)", str(maximo),
                       f"con al menos un mes en {evaluacion.MAXIMO:.1f} %", COLORES_BANDA["verde"] if maximo else None),
             self._kpi("bajo", f"Por debajo de {evaluacion.UMBRAL_AMBAR:.0f} %", str(r.bajo),
-                      "promedio del rango · incluye las sin registros", COLORES_BANDA["rojo"] if r.bajo else None),
+                      "promedio del rango · sin contar las que no tienen registros", COLORES_BANDA["rojo"] if r.bajo else None),
             self._kpi("sin_registros", "Sin registros en el rango", str(sin_registros),
                       "ningún mes del rango · cuentan 0 %"),
         ])

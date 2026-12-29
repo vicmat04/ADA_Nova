@@ -156,7 +156,7 @@ class NumerosTest(AcuBase):
         self.assertEqual(v.kpi_valor["promedio"].text(), "19.1 %")       # (413 + 235 + 235 + 177 + 88 + 0) / 6 = 191.3
         self.assertEqual(v.kpi_valor["evaluadas"].text(), "6")
         self.assertEqual(v.kpi_valor["bajo"].text(), str(r.bajo))
-        self.assertEqual(v.kpi_valor["bajo"].text(), "5")                # todas menos El Carate (41.3 ≥ 39.0)
+        self.assertEqual(v.kpi_valor["bajo"].text(), "4")                # L19: all but El Carate (41.3 ≥ 39.0) and the one without records
         self.assertEqual(v.kpi_valor["maximo"].text(), "1")              # solo El Carate tuvo meses en 65.0
         self.assertEqual(v.kpi_valor["sin_registros"].text(), "1")       # 700
 
