@@ -17,7 +17,7 @@ Cómo se enchufan las vistas (T6-T10)
 ------------------------------------
 Cada pestaña tiene un método `_render_*` que recibe un `ContextoVista` y devuelve el `QWidget` que será el
 cuerpo de la pestaña (el cascarón lo coloca, reemplaza el anterior y vuelve a llamarlo al cambiar mes,
-Infoplaza, datos o tema). Las de T8-T10 aún devuelven un marcador «en construcción»; T6 y T7 ya están hechas:
+Infoplaza, datos o tema). Las de T9-T10 aún devuelven un marcador «en construcción»; T6, T7 y T8 ya están hechas:
 
     _render_mi_cumplimiento(ctx)      T6 (rol Dinamizador)      ctx.registros = registros de la Infoplaza
     _render_detalle_infoplaza(ctx)    T6 (rol Guerrero)         ídem, de la Infoplaza elegida
@@ -26,7 +26,10 @@ Infoplaza, datos o tema). Las de T8-T10 aún devuelven un marcador «en construc
     _render_vista_nacional(ctx)       T7 (rol Guerrero)        ctx.nacional = DatosNacionales
                                       Devuelve `VistaNacional` (S10): KPI, promedios y ranking (tabla con delegado,
                                       sin widgets por fila); solo calcula con la API de `metas2027_evaluacion`.
-    _render_acumulado(ctx)            T8                        ídem
+    _render_acumulado(ctx)            T8 (S11 + L11)            Guerrero: ctx.nacional → `VistaAcumulado` (rango Desde/Hasta, regional,
+                                      KPI y una fila por Infoplaza con un valor por mes); Dinamizador: ctx.registros
+                                      → `VistaAcumuladoPropio` (solo su Infoplaza, un mes por fila). Solo calculan
+                                      con `acumulado_infoplazas` / `tira_mensual` / `acumulado` de T1.
     _render_historico(ctx)            T9 (carga con `cargar_historico`, no la hace el cascarón)
     _render_reglas(ctx)               T10
 
@@ -162,6 +165,15 @@ def hoja_de_estilo(p: Dict[str, str]) -> str:
     QLabel#M27MarcadorDatos {{ color: {p['cian']}; font-size: 14px; font-weight: 600; background: transparent; }}
     {hoja_de_estilo_cumplimiento(p)}
     {hoja_de_estilo_nacional(p)}
+    {hoja_de_estilo_acumulado(p)}
+    """
+
+
+def hoja_de_estilo_acumulado(p: Dict[str, str]) -> str:
+    """Reglas de «Acumulado» (T8): nota informativa del rango."""
+    return f"""
+    QLabel#M27NotaInfo {{ color: {p['texto']}; background: {p['seleccion']}; border: 1px solid {p['cian']};
+        border-radius: 8px; padding: 8px 14px; font-size: 14px; }}
     """
 
 
@@ -908,6 +920,7 @@ ROL_SUB = Qt.UserRole + 1                # segunda línea de la celda («30 pts�
 ROL_CHIP = Qt.UserRole + 2               # color de fondo del chip que se pinta en lugar del texto
 ROL_NEGRITA = Qt.UserRole + 3
 ROL_APAGADO = Qt.UserRole + 4
+ROL_COLOR = Qt.UserRole + 5              # color del texto (el de la banda en las celdas de «Acumulado»)
 TEXTO_TODAS_REGIONALES = "Todas las regionales"
 TEXTO_SIN_REGISTROS = "sin registros"
 TEXTO_EXPORTAR = "📥 Exportar Excel"
@@ -978,7 +991,7 @@ class _DelegadoRanking(QStyledItemDelegate):
             pintor.setPen(QColor("#0f172a"))
             pintor.drawText(marco, Qt.AlignCenter, texto)
         else:
-            color = p["mute"] if index.data(ROL_APAGADO) else p["texto"]
+            color = index.data(ROL_COLOR) or (p["mute"] if index.data(ROL_APAGADO) else p["texto"])
             fuente = self._fuente(option.font, 14, bool(index.data(ROL_NEGRITA)))
             pintor.setFont(fuente)
             pintor.setPen(QColor(color))
@@ -1279,7 +1292,7 @@ class VistaNacional(QScrollArea):
 
     @staticmethod
     def _item(texto: str, derecha: bool = False, sub: Optional[str] = None, chip: Optional[str] = None,
-              negrita: bool = False, apagado: bool = False) -> QTableWidgetItem:
+              negrita: bool = False, apagado: bool = False, color: Optional[str] = None) -> QTableWidgetItem:
         item = QTableWidgetItem(texto)
         item.setFlags(Qt.ItemIsEnabled)
         item.setTextAlignment(_DERECHA if derecha else _IZQUIERDA)
@@ -1291,6 +1304,8 @@ class VistaNacional(QScrollArea):
             item.setData(ROL_NEGRITA, True)
         if apagado:
             item.setData(ROL_APAGADO, True)
+        if color:
+            item.setData(ROL_COLOR, color)
         return item
 
     def _llenar(self):
@@ -1353,6 +1368,513 @@ class VistaNacional(QScrollArea):
 
 
 # ---------------------------------------------------------------------------
+# «Acumulado» (T8, S11 + L11)
+# ---------------------------------------------------------------------------
+TEXTO_NOTA_ACUMULADO = ("Progreso global de un rango de meses. Como cada mes se evalúa sobre 100 %, el acumulado es el "
+                        "promedio de los meses del rango (por ejemplo: 80 %, 100 % y 90 % dan 90 %).")
+ANCHO_MES_TABLA = 62                     # px de cada columna de mes
+ANCHO_MINIMO_NOMBRE = 190                # px mínimos de la columna «Infoplaza» (con 12 meses la página se desplaza)
+COL_MESES_INICIO = 3                     # «Regional»: a partir de la columna siguiente van los meses del rango
+_NOMBRE_CORTO = {"capacitaciones": "Capacitaciones", "virtuales": "Cursos virtuales", "actividades": "Actividades"}
+
+
+def _meses_texto(meses: Sequence[Tuple[int, int]]) -> str:
+    """«4 meses: Sep 26 – Dic 26»; un solo mes: «1 mes: Sep 26»."""
+    if not meses:
+        return "0 meses"
+    if len(meses) == 1:
+        return f"1 mes: {evaluacion.etiqueta_corta(*meses[0])}"
+    return f"{len(meses)} meses: {evaluacion.etiqueta_corta(*meses[0])} – {evaluacion.etiqueta_corta(*meses[-1])}"
+
+
+def _nueva_tabla(columnas, paleta_: Dict[str, str]) -> Tuple[QTableWidget, "_DelegadoRanking"]:
+    """Tabla de solo lectura pintada por `_DelegadoRanking` (sin widgets por celda); columnas (texto, ancho, derecha, tooltip)."""
+    tabla = QTableWidget(0, len(columnas))
+    tabla.setObjectName("M27Ranking")
+    tabla.setHorizontalHeaderLabels([c[0] for c in columnas])
+    tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    tabla.setSelectionMode(QAbstractItemView.NoSelection)
+    tabla.setFocusPolicy(Qt.NoFocus)
+    tabla.setShowGrid(False)
+    tabla.setMouseTracking(True)
+    tabla.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)       # la página entera se desplaza, no la tabla
+    tabla.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    tabla.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    tabla.verticalHeader().setVisible(False)
+    tabla.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+    tabla.verticalHeader().setDefaultSectionSize(ALTO_FILA)
+    encabezado = tabla.horizontalHeader()
+    encabezado.setFixedHeight(ALTO_ENCABEZADO)
+    encabezado.setHighlightSections(False)
+    encabezado.setSectionsClickable(False)
+    encabezado.setStretchLastSection(False)
+    for c, (_, ancho, derecha, tooltip) in enumerate(columnas):
+        if ancho:
+            encabezado.setSectionResizeMode(c, QHeaderView.Fixed)
+            encabezado.resizeSection(c, ancho)
+        else:
+            encabezado.setSectionResizeMode(c, QHeaderView.Stretch)
+        item = tabla.horizontalHeaderItem(c)
+        item.setTextAlignment(_DERECHA if derecha else _IZQUIERDA)
+        if tooltip:
+            item.setToolTip(tooltip)
+    tabla.setMinimumWidth(sum(c[1] for c in columnas) + ANCHO_MINIMO_NOMBRE)
+    delegado = _DelegadoRanking(paleta_, tabla)
+    tabla.setItemDelegate(delegado)
+    return tabla, delegado
+
+
+class _VistaRango(QScrollArea):
+    """Base de «Acumulado»: nota, tarjeta «Rango» (Desde / Hasta) y los resultados que cada variante pinta debajo.
+
+    El rango se limita a los meses evaluados (septiembre 2026 → mes actual, D7/D8) y, por defecto, es todo. Si
+    «Desde» queda después de «Hasta» se intercambian (mockup `:385`). Cambiar el rango, o la regional, vuelve a
+    calcular y a pintar solo los resultados; los selectores y el buscador se conservan. Cada cambio sale por
+    `al_cambiar(desde, hasta, regional, busqueda)` para que el cascarón lo recuerde entre pintados.
+    """
+
+    def __init__(self, ctx: "ContextoVista", desde=None, hasta=None, regional: str = "", busqueda: str = "",
+                 al_cambiar=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Scroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.oscuro = ctx.oscuro
+        self.paleta = ctx.paleta
+        self.hoy = ctx.hoy
+        self._cb_cambiar = al_cambiar or (lambda desde, hasta, regional, busqueda: None)
+        # Atributos que las pruebas y las capturas leen
+        self.meses: List[Tuple[int, int]] = evaluacion.meses_hasta(ctx.hoy)
+        self.desde, self.hasta = self._ajustar(desde, hasta)
+        self.kpi_valor: Dict[str, QLabel] = {}
+        self.kpi_titulo: Dict[str, QLabel] = {}
+        self.kpi_nota: Dict[str, QLabel] = {}
+        self.barra_promedio = None
+        self.lbl_nota = self.lbl_vacio = self.lbl_rango_titulo = self.lbl_tabla_titulo = None
+        self.lbl_sin_resultados = self.lbl_hint = self.lbl_conteo = None
+        self.combo_desde = self.combo_hasta = self.combo_regional = self.buscador = self.btn_exportar = None
+        self.tabla = self.delegado = None
+        self.etiquetas_rango: List[QLabel] = []
+        self.numeros: List[int] = []
+        self._regional, self._busqueda = regional or "", busqueda or ""
+        self._resultados: Optional[QWidget] = None
+        self._preparar(ctx)
+
+        interior = QWidget()
+        interior.setObjectName("M27ScrollInterior")
+        self._raiz = QVBoxLayout(interior)
+        self._raiz.setContentsMargins(14, 14, 14, 14)
+        self._raiz.setSpacing(12)
+        if not self.meses:
+            marco, caja = _tarjeta()
+            self.lbl_vacio = _etiqueta(TEXTO_SIN_INICIO, "M27Vacio", ajustar=True)
+            caja.addWidget(self.lbl_vacio)
+            self._raiz.addWidget(marco)
+        else:
+            self.lbl_nota = _etiqueta(TEXTO_NOTA_ACUMULADO, "M27NotaInfo", ajustar=True)
+            self._raiz.addWidget(self.lbl_nota)
+            self._raiz.addWidget(self._construir_rango())
+            self._contenedor = QWidget()
+            self._caja_resultados = QVBoxLayout(self._contenedor)
+            self._caja_resultados.setContentsMargins(0, 0, 0, 0)
+            self._caja_resultados.setSpacing(12)
+            self._raiz.addWidget(self._contenedor)
+            self._reconstruir()
+        self._raiz.addStretch(1)
+        self.setWidget(interior)
+        self.viewport().setAutoFillBackground(False)
+
+    # ----- a cargo de cada variante -----
+    def _preparar(self, ctx):
+        """Datos propios de la variante antes de construir (p. ej. la lista de regionales)."""
+
+    def _controles_extra(self, fila: QHBoxLayout):
+        """Controles que van a la derecha de «Hasta» en la tarjeta «Rango»."""
+
+    def _construir_resultados(self) -> QWidget:
+        raise NotImplementedError
+
+    # ----- rango -----
+    def _ajustar(self, desde, hasta):
+        """(desde, hasta) dentro de los meses evaluados y en orden; por defecto todo el rango (D7)."""
+        if not self.meses:
+            return None, None
+        primero, ultimo = self.meses[0], self.meses[-1]
+        d = primero if desde is None else min(max(tuple(desde), primero), ultimo)
+        h = ultimo if hasta is None else min(max(tuple(hasta), primero), ultimo)
+        return (h, d) if d > h else (d, h)
+
+    def _combo_mes(self, actual: Tuple[int, int]) -> QComboBox:
+        combo = QComboBox()
+        combo.setFixedHeight(ALTO_CONTROL)
+        combo.setMinimumWidth(210)
+        for anio, mes in self.meses:
+            combo.addItem(evaluacion.etiqueta_mes(anio, mes, self.hoy), (anio, mes))
+        combo.setCurrentIndex(self.meses.index(actual))
+        return combo
+
+    def _construir_rango(self) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_rango_titulo = _etiqueta("Rango", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_rango_titulo)
+        fila = QHBoxLayout()
+        fila.setSpacing(10)
+        self.combo_desde = self._combo_mes(self.desde)
+        self.combo_hasta = self._combo_mes(self.hasta)
+        for texto, combo in (("Desde", self.combo_desde), ("Hasta", self.combo_hasta)):
+            etiqueta = _etiqueta(texto, "M27Etiqueta")
+            self.etiquetas_rango.append(etiqueta)
+            fila.addWidget(etiqueta)
+            fila.addWidget(combo)
+        self._controles_extra(fila)
+        fila.addStretch(1)
+        caja.addLayout(fila)
+        self.combo_desde.currentIndexChanged.connect(self._al_cambiar_rango)
+        self.combo_hasta.currentIndexChanged.connect(self._al_cambiar_rango)
+        return marco
+
+    def _al_cambiar_rango(self, *_):
+        if self.combo_desde.currentData() is None or self.combo_hasta.currentData() is None:
+            return
+        desde, hasta = self._ajustar(self.combo_desde.currentData(), self.combo_hasta.currentData())
+        for combo, mes in ((self.combo_desde, desde), (self.combo_hasta, hasta)):
+            if tuple(combo.currentData()) != mes:            # intercambiados: los selectores muestran el rango real
+                combo.blockSignals(True)
+                combo.setCurrentIndex(self.meses.index(mes))
+                combo.blockSignals(False)
+        if (desde, hasta) == (self.desde, self.hasta):
+            return
+        self.desde, self.hasta = desde, hasta
+        self._reconstruir()
+        self._notificar()
+
+    def _notificar(self):
+        self._cb_cambiar(self.desde, self.hasta, self._regional, self._busqueda)
+
+    # ----- resultados -----
+    def _reconstruir(self):
+        """Vuelve a calcular y pintar KPI y tabla del rango actual."""
+        if self._resultados is not None:
+            self._caja_resultados.removeWidget(self._resultados)
+            self._resultados.setParent(None)
+            self._resultados.deleteLater()
+        self._resultados = self._construir_resultados()
+        self._caja_resultados.addWidget(self._resultados)
+
+    def _kpi(self, clave: str, titulo: str, valor: str, nota: str, color: Optional[str] = None, barra=None) -> QWidget:
+        marco, caja = _tarjeta()
+        caja.setSpacing(2)
+        lbl_valor = _etiqueta(valor, "M27KpiValor")
+        if color:
+            lbl_valor.setStyleSheet(f"color: {color};")
+        lbl_titulo = _etiqueta(titulo, "M27KpiTitulo", ajustar=True)
+        lbl_nota = _etiqueta(nota, "M27KpiNota", ajustar=True)
+        caja.addWidget(lbl_valor)
+        caja.addWidget(lbl_titulo)
+        if barra is not None:
+            caja.addWidget(barra)
+        caja.addWidget(lbl_nota)
+        caja.addStretch(1)
+        self.kpi_valor[clave], self.kpi_titulo[clave], self.kpi_nota[clave] = lbl_valor, lbl_titulo, lbl_nota
+        return marco
+
+    @staticmethod
+    def _fila_kpi(tarjetas: Sequence[QWidget]) -> QWidget:
+        contenedor = QWidget()
+        fila = QHBoxLayout(contenedor)
+        fila.setContentsMargins(0, 0, 0, 0)
+        fila.setSpacing(12)
+        for tarjeta in tarjetas:
+            fila.addWidget(tarjeta, 1)
+        return contenedor
+
+    def _kpi_promedio(self, titulo: str, promedio_decimas: Optional[int], nota: str) -> QWidget:
+        """KPI del promedio del rango: valor coloreado con su banda y una barra de 0 a 110 %."""
+        if promedio_decimas is None:
+            self.barra_promedio = BarraProgreso(0.0, self.paleta["pista"], self.paleta["pista"])
+            return self._kpi("promedio", titulo, "—", nota, barra=self.barra_promedio)
+        banda = evaluacion.banda_decimas(promedio_decimas)
+        self.barra_promedio = BarraProgreso(min(promedio_decimas / 10 / ESCALA_BARRA, 1.0), COLORES_BANDA[banda],
+                                            self.paleta["pista"])
+        tarjeta = self._kpi("promedio", titulo, f"{decimas_texto(promedio_decimas)} %", nota, COLORES_BANDA[banda],
+                            self.barra_promedio)
+        self.kpi_valor["promedio"].setProperty("banda", banda)
+        return tarjeta
+
+    def celda(self, fila: int, columna: int) -> Tuple[str, Optional[str], Optional[str]]:
+        """(texto, segunda línea, color del chip) de una celda; lo que no tiene es None."""
+        item = self.tabla.item(fila, columna)
+        return item.text(), item.data(ROL_SUB) or None, item.data(ROL_CHIP) or None
+
+    def color(self, fila: int, columna: int) -> Optional[str]:
+        """Color del texto de una celda (el de su banda) o None."""
+        return self.tabla.item(fila, columna).data(ROL_COLOR) or None
+
+
+class VistaAcumulado(_VistaRango):
+    """«Acumulado» del Modo Guerrero (S11): promedio de los meses del rango por Infoplaza, con KPI nacionales.
+
+    Solo calcula con `evaluacion.acumulado_infoplazas` (T1) sobre `ctx.nacional`; no accede a datos ni a la nube.
+    Las abiertas del catálogo cuentan todas y un mes sin registros vale 0 % (D3); las cerradas no cuentan. La
+    regional limita los KPI y la tabla; la búsqueda (nombre o N.º) solo la tabla. Orden y desempate: T1 (D4).
+    """
+
+    def __init__(self, ctx: "ContextoVista", desde=None, hasta=None, regional: str = "", busqueda: str = "",
+                 al_cambiar=None, al_abrir_infoplaza=None, parent=None):
+        self._cb_abrir = al_abrir_infoplaza or (lambda numero: None)
+        self.resultado = None
+        self.filas: List[Any] = []
+        super().__init__(ctx, desde, hasta, regional, busqueda, al_cambiar, parent)
+
+    def _preparar(self, ctx):
+        nacional = ctx.nacional
+        self._catalogo = getattr(nacional, "infoplazas", None) or ctx.catalogo or []
+        self._registros = getattr(nacional, "registros", None) or {}
+        regionales = {str(i.get("regional") or "") for i in self._catalogo if not i.get("cerrada")}
+        self.regionales = sorted((r for r in regionales if r), key=str.casefold)
+        if self._regional not in self.regionales:
+            self._regional = ""
+
+    def _controles_extra(self, fila: QHBoxLayout):
+        self.combo_regional = QComboBox()
+        self.combo_regional.setFixedHeight(ALTO_CONTROL)
+        self.combo_regional.setMinimumWidth(200)
+        self.combo_regional.addItem(TEXTO_TODAS_REGIONALES, "")
+        for regional in self.regionales:
+            self.combo_regional.addItem(regional, regional)
+        self.combo_regional.setCurrentIndex(max(self.combo_regional.findData(self._regional), 0))
+        etiqueta = _etiqueta("Regional", "M27Etiqueta")
+        self.etiquetas_rango.append(etiqueta)
+        fila.addWidget(etiqueta)
+        fila.addWidget(self.combo_regional)
+        fila.addStretch(1)
+        self.btn_exportar = QPushButton(TEXTO_EXPORTAR)
+        self.btn_exportar.setObjectName("M27Exportar")
+        self.btn_exportar.setEnabled(False)               # T11 lo conecta
+        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR)
+        fila.addWidget(self.btn_exportar)
+        self.combo_regional.currentIndexChanged.connect(self._al_cambiar_regional)
+
+    def _al_cambiar_regional(self, *_):
+        self._regional = self.combo_regional.currentData() or ""
+        self._reconstruir()
+        self._notificar()
+
+    # ----- resultados -----
+    def _construir_resultados(self) -> QWidget:
+        r = self.resultado = evaluacion.acumulado_infoplazas(
+            self._catalogo, self._registros, self.hoy, self.desde, self.hasta, self._regional or None)
+        self.filas = r.filas
+        contenedor = QWidget()
+        caja = QVBoxLayout(contenedor)
+        caja.setContentsMargins(0, 0, 0, 0)
+        caja.setSpacing(12)
+        caja.addWidget(self._construir_kpi(r))
+        caja.addWidget(self._construir_tabla_tarjeta(r))
+        return contenedor
+
+    def _construir_kpi(self, r) -> QWidget:
+        maximo = sum(f.acumulado.meses_maximo >= 1 for f in r.filas)
+        sin_registros = sum(f.acumulado.con_datos == 0 for f in r.filas)
+        alcance = f"Promedio de {self._regional} del rango" if self._regional else "Promedio nacional del rango"
+        n = r.n_infoplazas
+        return self._fila_kpi([
+            self._kpi_promedio(alcance, r.promedio_decimas,
+                               f"media de {n} Infoplaza{'' if n == 1 else 's'}"),
+            self._kpi("evaluadas", "Infoplazas evaluadas", str(n), _meses_texto(r.meses)),
+            self._kpi("maximo", f"Al máximo posible ({int(evaluacion.MAXIMO)} %)", str(maximo),
+                      f"con al menos un mes en {evaluacion.MAXIMO:.1f} %", COLORES_BANDA["verde"] if maximo else None),
+            self._kpi("bajo", f"Por debajo de {evaluacion.UMBRAL_AMBAR:.0f} %", str(r.bajo),
+                      "promedio del rango · incluye las sin registros", COLORES_BANDA["rojo"] if r.bajo else None),
+            self._kpi("sin_registros", "Sin registros en el rango", str(sin_registros),
+                      "ningún mes del rango · cuentan 0 %"),
+        ])
+
+    def _construir_tabla_tarjeta(self, r) -> QWidget:
+        marco, caja = _tarjeta()
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(10)
+        titulo = "Acumulado por Infoplaza"
+        if r.meses:
+            titulo += f" — {evaluacion.nombre_mes_anio(*r.meses[0])} a {evaluacion.nombre_mes_anio(*r.meses[-1])}"
+        self.lbl_tabla_titulo = _etiqueta(titulo, "M27TarjetaTitulo")
+        cabecera.addWidget(self.lbl_tabla_titulo)
+        cabecera.addStretch(1)
+        self.buscador = QLineEdit()
+        self.buscador.setObjectName("M27Buscador")
+        self.buscador.setPlaceholderText("Buscar Infoplaza o N.º")
+        self.buscador.setClearButtonEnabled(True)
+        self.buscador.setFixedHeight(ALTO_CONTROL)
+        self.buscador.setMinimumWidth(240)
+        self.buscador.setText(self._busqueda)
+        cabecera.addWidget(self.buscador)
+        caja.addLayout(cabecera)
+
+        columnas = [("#", 48, False, ""), ("N.º", 64, False, ""), ("Infoplaza", 0, False, ""), ("Regional", 120, False, "")]
+        columnas += [(evaluacion.etiqueta_corta(a, m), ANCHO_MES_TABLA, True, evaluacion.nombre_mes_anio(a, m))
+                     for a, m in r.meses]
+        columnas += [(f"Meses al máximo ({int(evaluacion.MAXIMO)} %)", 168, True, ""),
+                     ("Promedio acumulado", 150, True, "")]
+        self.tabla, self.delegado = _nueva_tabla(columnas, self.paleta)
+        self.tabla.viewport().setCursor(Qt.PointingHandCursor)
+        self.tabla.viewport().installEventFilter(self)
+        self.tabla.entered.connect(self._al_entrar_en_fila)
+        self.tabla.cellClicked.connect(self._al_clic_en_fila)
+        caja.addWidget(self.tabla)
+        self.lbl_sin_resultados = _etiqueta("Sin resultados.", "M27Vacio")
+        caja.addWidget(self.lbl_sin_resultados)
+        pie = QHBoxLayout()
+        self.lbl_hint = _etiqueta("Clic en una fila para abrir el detalle mes a mes de esa Infoplaza.", "M27TarjetaNota")
+        self.lbl_conteo = _etiqueta("", "M27TarjetaNota", Qt.AlignRight | Qt.AlignVCenter)
+        pie.addWidget(self.lbl_hint)
+        pie.addStretch(1)
+        pie.addWidget(self.lbl_conteo)
+        caja.addLayout(pie)
+        self._llenar(r)
+        self.buscador.textChanged.connect(self._al_buscar)
+        return marco
+
+    def _filtradas(self) -> List[Any]:
+        texto = self._busqueda.strip().casefold()
+        return [f for f in self.filas if not texto or texto in f.nombre.casefold() or texto in str(f.numero)]
+
+    def _llenar(self, r=None):
+        """Pinta las filas de T1 que cumplen la búsqueda; el puesto es la posición tras filtrar (D4)."""
+        r = r or self.resultado
+        visibles = self._filtradas()
+        n_meses = len(r.meses)
+        tabla = self.tabla
+        tabla.setUpdatesEnabled(False)
+        tabla.clearContents()
+        tabla.setRowCount(len(visibles))
+        self.numeros = []
+        for fila, f in enumerate(visibles):
+            self.numeros.append(f.numero)
+            tabla.setItem(fila, 0, VistaNacional._item(str(fila + 1), apagado=True))
+            tabla.setItem(fila, 1, VistaNacional._item(str(f.numero), apagado=True))
+            tabla.setItem(fila, 2, VistaNacional._item(f.nombre or f"Infoplaza {f.numero}", negrita=True))
+            tabla.setItem(fila, COL_MESES_INICIO, VistaNacional._item(f.regional or "—"))
+            for k, ev in enumerate(f.tira):
+                columna = COL_MESES_INICIO + 1 + k
+                if ev.sin_registros:
+                    tabla.setItem(fila, columna, VistaNacional._item("—", True, apagado=True))
+                else:
+                    tabla.setItem(fila, columna, VistaNacional._item(f"{decimas_texto(ev.total_decimas)}%", True,
+                                                                     negrita=True, color=COLORES_BANDA[ev.banda]))
+            a = f.acumulado
+            tabla.setItem(fila, COL_MESES_INICIO + 1 + n_meses,
+                          VistaNacional._item(f"{a.meses_maximo} de {a.n_meses}", True))
+            tabla.setItem(fila, COL_MESES_INICIO + 2 + n_meses,
+                          VistaNacional._item(f"{decimas_texto(a.promedio_decimas)} %", True,
+                                              chip=COLORES_BANDA[evaluacion.banda_decimas(a.promedio_decimas)]))
+        tabla.setFixedHeight(ALTO_ENCABEZADO + ALTO_FILA * len(visibles) + 2)
+        tabla.setUpdatesEnabled(True)
+        total = len(self.filas)
+        self.lbl_conteo.setText(f"{len(visibles)} de {total} Infoplaza{'' if total == 1 else 's'}")
+        tabla.setVisible(bool(visibles))
+        self.lbl_sin_resultados.setVisible(not visibles)
+
+    # ----- interacción -----
+    def _al_buscar(self, texto: str):
+        self._busqueda = texto
+        self._llenar()
+        self._notificar()
+
+    def _al_entrar_en_fila(self, indice):
+        self.delegado.fila_resaltada = indice.row()
+        self.tabla.viewport().update()
+
+    def eventFilter(self, objeto, evento):
+        if self.tabla is not None and objeto is self.tabla.viewport() and evento.type() == QEvent.Leave:
+            self.delegado.fila_resaltada = -1
+            self.tabla.viewport().update()
+        return super().eventFilter(objeto, evento)
+
+    def _al_clic_en_fila(self, fila: int, _columna: int):
+        if 0 <= fila < len(self.numeros):
+            self._cb_abrir(self.numeros[fila])
+
+
+class VistaAcumuladoPropio(_VistaRango):
+    """«Acumulado» del Dinamizador (L11): solo su Infoplaza, un mes por fila, sin datos nacionales.
+
+    Solo calcula con `evaluacion.tira_mensual` y `evaluacion.acumulado` (T1) sobre `ctx.registros`. Cada fila
+    trae el total del mes (banda de color o «sin registros») y el % y los puntos de cada compromiso; los KPI
+    resumen el promedio del rango (mes sin registros = 0 %, D3), los meses al máximo y los meses con registros.
+    """
+
+    def __init__(self, ctx: "ContextoVista", desde=None, hasta=None, al_cambiar=None, parent=None):
+        self.tira: List[Any] = []
+        self.acumulado = None
+        self.lbl_rango_resumen = None
+        super().__init__(ctx, desde, hasta, "", "", al_cambiar, parent)
+
+    def _preparar(self, ctx):
+        self._registros = ctx.registros or {}
+        info = ctx.infoplaza or {}
+        self._nombre = info.get("nombre") or (f"N.º {info.get('numero')}" if info.get("numero") is not None else "")
+
+    def _construir_resultados(self) -> QWidget:
+        self.tira = evaluacion.tira_mensual(self._registros, self.hoy, self.desde, self.hasta)
+        a = self.acumulado = evaluacion.acumulado(self.tira)
+        meses = [(e.anio, e.mes) for e in self.tira]
+        contenedor = QWidget()
+        caja = QVBoxLayout(contenedor)
+        caja.setContentsMargins(0, 0, 0, 0)
+        caja.setSpacing(12)
+        caja.addWidget(self._fila_kpi([
+            self._kpi_promedio("Promedio acumulado del rango", a.promedio_decimas, _meses_texto(meses)),
+            self._kpi("maximo", f"Al máximo posible ({int(evaluacion.MAXIMO)} %)", f"{a.meses_maximo} de {a.n_meses}",
+                      f"meses con {evaluacion.MAXIMO:.1f} %", COLORES_BANDA["verde"] if a.meses_maximo else None),
+            self._kpi("con_registros", "Meses con registros", f"{a.con_datos} de {a.n_meses}",
+                      "los meses sin registros cuentan 0 %"),
+        ]))
+        caja.addWidget(self._construir_tabla_tarjeta(meses))
+        return contenedor
+
+    def _construir_tabla_tarjeta(self, meses) -> QWidget:
+        marco, caja = _tarjeta()
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(10)
+        self.lbl_tabla_titulo = _etiqueta(f"Acumulado mes a mes — {self._nombre}".rstrip(" —"), "M27TarjetaTitulo")
+        cabecera.addWidget(self.lbl_tabla_titulo)
+        if meses:
+            self.lbl_rango_resumen = _etiqueta(
+                f"{evaluacion.nombre_mes_anio(*meses[0])} a {evaluacion.nombre_mes_anio(*meses[-1])}", "M27TarjetaNota")
+            cabecera.addWidget(self.lbl_rango_resumen)
+        cabecera.addStretch(1)
+        caja.addLayout(cabecera)
+        columnas = [("Mes", 0, False, "")]
+        columnas += [(f"{_NOMBRE_CORTO[clave]} /{reglas.COMPROMISOS[clave].valor}", 150, True, "")
+                     for clave in evaluacion.CLAVES_COMPROMISO]
+        columnas.append(("Total mes", 150, True, ""))
+        self.tabla, self.delegado = _nueva_tabla(columnas, self.paleta)
+        self.tabla.setMinimumWidth(0)
+        caja.addWidget(self.tabla)
+        self._llenar()
+        return marco
+
+    def _llenar(self):
+        tabla = self.tabla
+        tabla.setUpdatesEnabled(False)
+        tabla.setRowCount(len(self.tira))
+        for fila, ev in enumerate(self.tira):
+            tabla.setItem(fila, 0, VistaNacional._item(evaluacion.nombre_mes_anio(ev.anio, ev.mes), negrita=True,
+                                                       sub="en curso" if ev.actual else None))
+            for columna, clave in enumerate(evaluacion.CLAVES_COMPROMISO, 1):
+                c = ev.compromiso(clave)
+                tabla.setItem(fila, columna, VistaNacional._item(decimas_texto(c.decimas), True, sub=f"{c.puntos} pts"))
+            if ev.sin_registros:
+                total = VistaNacional._item(TEXTO_SIN_REGISTROS, True, chip=COLORES_BANDA["rojo"])
+            else:
+                total = VistaNacional._item(f"{decimas_texto(ev.total_decimas)} %", True, chip=COLORES_BANDA[ev.banda])
+            tabla.setItem(fila, 4, total)
+        tabla.setFixedHeight(ALTO_ENCABEZADO + ALTO_FILA * len(self.tira) + 2)
+        tabla.setUpdatesEnabled(True)
+
+
+# ---------------------------------------------------------------------------
 # Widget principal
 # ---------------------------------------------------------------------------
 class Metas2027Widget(QWidget):
@@ -1373,6 +1895,10 @@ class Metas2027Widget(QWidget):
         self._comp_sel = COMPROMISOS_ACTIVOS[0]     # compromiso cuyo detalle se ve en «Mi cumplimiento» (S7)
         self._nac_regional = ""                      # filtro regional y búsqueda del ranking de «Vista nacional» (S10)
         self._nac_busqueda = ""
+        self._acu_desde: Optional[Tuple[int, int]] = None    # rango, regional y búsqueda de «Acumulado» (S11); None = todo el rango
+        self._acu_hasta: Optional[Tuple[int, int]] = None
+        self._acu_regional = ""
+        self._acu_busqueda = ""
         self._fuentes: Dict[Tuple, _Fuente] = {}
         self._paginas: Dict[str, _PaginaPestana] = {}
         # Precarga de lo nacional con el Modo Guerrero activo (S14): un solo temporizador, sin hilos duplicados.
@@ -1903,12 +2429,6 @@ class Metas2027Widget(QWidget):
         caja.addStretch(1)
         return cuerpo
 
-    @staticmethod
-    def _resumen_nacional(ctx: ContextoVista) -> str:
-        registros = getattr(ctx.nacional, "registros", {}) or {}
-        mes = evaluacion.nombre_mes_anio(*ctx.mes) if ctx.mes else ""
-        return f"{mes} · datos cargados: {len(ctx.catalogo)} Infoplazas en el catálogo, {len(registros)} con registros"
-
     def _render_mi_cumplimiento(self, ctx: ContextoVista) -> QWidget:
         return self._vista_cumplimiento(ctx)
 
@@ -1960,7 +2480,22 @@ class Metas2027Widget(QWidget):
         self._nac_regional, self._nac_busqueda = regional or "", busqueda or ""
 
     def _render_acumulado(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx, self._resumen_nacional(ctx))
+        """«Acumulado» (T8, S11 + L11): Guerrero ve todas las Infoplazas; el Dinamizador solo la suya (sus registros)."""
+        if ctx.es_guerrero:
+            return VistaAcumulado(ctx, self._acu_desde, self._acu_hasta, self._acu_regional, self._acu_busqueda,
+                                  al_cambiar=self._recordar_acumulado, al_abrir_infoplaza=self.abrir_detalle_infoplaza)
+        return VistaAcumuladoPropio(ctx, self._acu_desde, self._acu_hasta, al_cambiar=self._recordar_acumulado)
+
+    def _recordar_acumulado(self, desde, hasta, regional: str, busqueda: str):
+        """La vista recalcula sola al cambiar el rango o la regional; aquí solo se guarda para los siguientes pintados.
+
+        Un extremo en el límite (septiembre 2026 / el mes actual) se guarda como «sin tocar» (None): sigue al mes
+        actual cuando entra un mes nuevo, en lugar de quedarse fijo en el que había.
+        """
+        meses = self._meses
+        self._acu_desde = None if not meses or desde == meses[0] else desde
+        self._acu_hasta = None if not meses or hasta == meses[-1] else hasta
+        self._acu_regional, self._acu_busqueda = regional or "", busqueda or ""
 
     def _render_historico(self, ctx: ContextoVista) -> QWidget:
         return self._marcador(ctx)

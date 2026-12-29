@@ -468,6 +468,33 @@ class ClicEnFilaTest(NacionalBase):
         self.assertEqual(w.infoplaza_seleccionada(), 4)
         self.assertEqual(w.pestana_actual(), "ip")
 
+    def test_clic_en_cada_columna_abre_el_detalle(self):
+        """L17: un clic real en cualquiera de las 11 columnas de la fila abre esa Infoplaza."""
+        w = self.abrir()
+        for columna in range(len(ENCABEZADOS)):
+            w.seleccionar_pestana("nac")
+            self.app.processEvents()
+            v = self.vista(w)
+            y = v.tabla.rowViewportPosition(1) + 10
+            x = v.tabla.columnViewportPosition(columna) + 6
+            QTest.mouseClick(v.tabla.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+            self.assertEqual(w.pestana_actual(), "ip", ENCABEZADOS[columna])
+            self.assertEqual(w.infoplaza_seleccionada(), 4, ENCABEZADOS[columna])
+
+    def test_clic_tras_buscar_usa_la_fila_filtrada(self):
+        """L17: tras filtrar por búsqueda, la fila 0 de la tabla es la primera de las visibles, no la del ranking completo."""
+        w = self.abrir()
+        v = self.vista(w)
+        v.buscador.setText("on")                                         # «Tonosí» (50) y «Soná Norte» (701)
+        self.assertEqual(v.numeros, [50, 701])
+        self.clic(w, v, 1)
+        self.assertEqual(w.infoplaza_seleccionada(), 701)
+        w.seleccionar_pestana("nac")
+        v = self.vista(w)
+        self.assertEqual(v.numeros, [50, 701])                           # la búsqueda se recuerda
+        self.clic(w, v, 0)
+        self.assertEqual(w.infoplaza_seleccionada(), 50)
+
     def test_clic_programatico_de_celda_tambien_abre(self):
         w = self.abrir()
         v = self.vista(w)
@@ -567,8 +594,8 @@ class PreserveTest(NacionalBase):
     def test_las_otras_pestanas_guerrero_siguen_como_antes(self):
         w = self.abrir()
         self.assertEqual(self.nombres(w), base.GUERRERO)
-        w.seleccionar_pestana("acu")
-        self.assertTrue(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("acu"))))
+        w.seleccionar_pestana("hist")                                    # «Acumulado» ya lo llena T8
+        self.assertTrue(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("hist"))))
         self.assertEqual(w.estado_pestana("nac")[0], "contenido")
 
     def test_el_dinamizador_no_ve_la_vista_nacional(self):
