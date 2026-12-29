@@ -17,13 +17,15 @@ Cómo se enchufan las vistas (T6-T10)
 ------------------------------------
 Cada pestaña tiene un método `_render_*` que recibe un `ContextoVista` y devuelve el `QWidget` que será el
 cuerpo de la pestaña (el cascarón lo coloca, reemplaza el anterior y vuelve a llamarlo al cambiar mes,
-Infoplaza, datos o tema). Las de T7-T10 aún devuelven un marcador «en construcción»; T6 ya está hecha:
+Infoplaza, datos o tema). Las de T8-T10 aún devuelven un marcador «en construcción»; T6 y T7 ya están hechas:
 
     _render_mi_cumplimiento(ctx)      T6 (rol Dinamizador)      ctx.registros = registros de la Infoplaza
     _render_detalle_infoplaza(ctx)    T6 (rol Guerrero)         ídem, de la Infoplaza elegida
                                       Ambas devuelven `VistaCumplimiento` (S7/S8/S9): solo calcula con la API
                                       de `metas2027_evaluacion` sobre `ctx.registros`; no accede a datos.
-    _render_vista_nacional(ctx)       T7                        ctx.nacional = DatosNacionales
+    _render_vista_nacional(ctx)       T7 (rol Guerrero)        ctx.nacional = DatosNacionales
+                                      Devuelve `VistaNacional` (S10): KPI, promedios y ranking (tabla con delegado,
+                                      sin widgets por fila); solo calcula con la API de `metas2027_evaluacion`.
     _render_acumulado(ctx)            T8                        ídem
     _render_historico(ctx)            T9 (carga con `cargar_historico`, no la hace el cascarón)
     _render_reglas(ctx)               T10
@@ -43,11 +45,12 @@ from pathlib import Path
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, pyqtSlot
-from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap, QPolygon
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, pyqtSignal, pyqtSlot
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (
-    QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
-    QSizePolicy, QStackedLayout, QTabWidget, QVBoxLayout, QWidget)
+    QAbstractItemView, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedLayout, QStyledItemDelegate, QTabWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import metas2027_evaluacion as evaluacion
 import metas2027_reglas as reglas
@@ -157,6 +160,30 @@ def hoja_de_estilo(p: Dict[str, str]) -> str:
     QLabel#M27MarcadorTexto {{ color: {p['mute']}; font-size: 14px; background: transparent; }}
     QLabel#M27MarcadorDatos {{ color: {p['cian']}; font-size: 14px; font-weight: 600; background: transparent; }}
     {hoja_de_estilo_cumplimiento(p)}
+    {hoja_de_estilo_nacional(p)}
+    """
+
+
+def hoja_de_estilo_nacional(p: Dict[str, str]) -> str:
+    """Reglas de «Vista nacional» (T7): tarjetas de KPI, buscador y tabla del ranking."""
+    return f"""
+    QLabel#M27KpiValor {{ color: {p['texto']}; font-size: 30px; font-weight: bold; }}
+    QLabel#M27KpiTitulo {{ color: {p['texto']}; font-size: 14px; font-weight: 600; }}
+    QLabel#M27KpiNota {{ color: {p['mute']}; font-size: 12px; }}
+    QLabel#M27BandaConteo {{ color: {p['texto']}; font-size: 15px; font-weight: bold; }}
+    QLabel#M27BandaRango {{ color: {p['mute']}; font-size: 13px; }}
+    QLabel#M27BarraNombre {{ color: {p['texto']}; font-size: 14px; }}
+    QLabel#M27BarraValor {{ color: {p['texto']}; font-size: 14px; font-weight: bold; }}
+    QLineEdit#M27Buscador {{ background: {p['campo']}; color: {p['texto']}; border: 1px solid {p['borde_campo']};
+        border-radius: 8px; padding: 0 12px; font-size: 14px; }}
+    QLineEdit#M27Buscador:focus {{ border-color: {p['cian']}; }}
+    QPushButton#M27Exportar {{ background: {p['campo']}; color: {p['texto']}; border: 1px solid {p['borde_campo']};
+        border-radius: 8px; padding: 0 16px; font-size: 14px; font-weight: bold; min-height: {ALTO_CONTROL - 2}px; }}
+    QPushButton#M27Exportar:disabled {{ color: {p['mute']}; border-color: {p['borde']}; }}
+    QTableWidget#M27Ranking {{ background: transparent; border: none; outline: 0; }}
+    QTableWidget#M27Ranking QHeaderView {{ background: transparent; }}
+    QTableWidget#M27Ranking QHeaderView::section {{ background: {p['pestana']}; color: {p['mute']}; border: none;
+        border-bottom: 1px solid {p['borde']}; padding: 0 8px; font-size: 13px; font-weight: bold; }}
     """
 
 
@@ -872,6 +899,455 @@ class VistaCumplimiento(QScrollArea):
 
 
 # ---------------------------------------------------------------------------
+# «Vista nacional» (T7, S10)
+# ---------------------------------------------------------------------------
+ALTO_FILA = 46                           # px de cada fila del ranking (dos líneas: valor y puntos / nombre y N.º)
+ALTO_ENCABEZADO = 36
+ROL_SUB = Qt.UserRole + 1                # segunda línea de la celda («30 pts», «N.º 613»)
+ROL_CHIP = Qt.UserRole + 2               # color de fondo del chip que se pinta en lugar del texto
+ROL_NEGRITA = Qt.UserRole + 3
+ROL_APAGADO = Qt.UserRole + 4
+TEXTO_TODAS_REGIONALES = "Todas las regionales"
+TEXTO_SIN_REGISTROS = "sin registros"
+TEXTO_EXPORTAR = "📥 Exportar Excel"
+TOOLTIP_EXPORTAR = "Disponible en T11"
+COL_TOTAL = 9
+COL_COMPROMISO = {"capacitaciones": 3, "virtuales": 4, "actividades": 6}
+# (encabezado, ancho en px (0 = el resto), a la derecha, tooltip). Los pendientes llevan su texto en el encabezado (D12).
+COLUMNAS_RANKING = (
+    ("#", 48, False, ""),
+    ("Infoplaza", 0, False, ""),
+    ("Regional", 120, False, ""),
+    (f"Presenc. /{reglas.COMPROMISOS['capacitaciones'].valor}", 100, True, ""),
+    (f"Virtual /{reglas.COMPROMISOS['virtuales'].valor}", 92, True, ""),
+    ("Formac. /20", 92, True, evaluacion.TEXTO_PENDIENTE),
+    (f"Activ. /{reglas.COMPROMISOS['actividades'].valor}", 92, True, ""),
+    ("Redes /15", 92, True, evaluacion.TEXTO_PENDIENTE),
+    ("Desafío", 84, True, evaluacion.TEXTO_PENDIENTE),
+    ("Total mes", 130, True, ""),
+)
+_IZQUIERDA = int(Qt.AlignLeft | Qt.AlignVCenter)
+_DERECHA = int(Qt.AlignRight | Qt.AlignVCenter)
+
+
+class _DelegadoRanking(QStyledItemDelegate):
+    """Pinta las celdas del ranking (texto y segunda línea, o un chip) sin un widget por celda: 430 filas fluidas."""
+
+    def __init__(self, paleta_: Dict[str, str], parent=None):
+        super().__init__(parent)
+        self.paleta = paleta_
+        self.fila_resaltada = -1
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), ALTO_FILA)
+
+    @staticmethod
+    def _fuente(base: QFont, px: int, negrita: bool = False) -> QFont:
+        fuente = QFont(base)
+        fuente.setPixelSize(px)
+        fuente.setBold(negrita)
+        return fuente
+
+    def paint(self, pintor, option, index):
+        p, rect = self.paleta, option.rect
+        pintor.save()
+        pintor.setRenderHint(QPainter.Antialiasing)
+        if index.row() == self.fila_resaltada:
+            pintor.fillRect(rect, QColor(p["seleccion"]))
+        pintor.setPen(QColor(p["fila"]))
+        pintor.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        alineacion = index.data(Qt.TextAlignmentRole)
+        alineacion = int(alineacion) if alineacion is not None else _IZQUIERDA
+        interior = rect.adjusted(8, 0, -8, 0)
+        texto = index.data(Qt.DisplayRole) or ""
+        chip, sub = index.data(ROL_CHIP), index.data(ROL_SUB)
+        if chip:
+            fuente = self._fuente(option.font, 12, True)
+            ancho = QFontMetrics(fuente).horizontalAdvance(texto) + 22
+            marco = QRect(0, 0, ancho, 22)
+            marco.moveTo(interior.right() - ancho + 1 if alineacion & Qt.AlignRight else interior.left(),
+                         rect.center().y() - 11)
+            pintor.setPen(Qt.NoPen)
+            pintor.setBrush(QColor(chip))
+            pintor.drawRoundedRect(marco, 11, 11)
+            pintor.setFont(fuente)
+            pintor.setPen(QColor("#0f172a"))
+            pintor.drawText(marco, Qt.AlignCenter, texto)
+        else:
+            color = p["mute"] if index.data(ROL_APAGADO) else p["texto"]
+            fuente = self._fuente(option.font, 14, bool(index.data(ROL_NEGRITA)))
+            pintor.setFont(fuente)
+            pintor.setPen(QColor(color))
+            principal = QFontMetrics(fuente).elidedText(texto, Qt.ElideRight, interior.width())
+            if sub:
+                pintor.drawText(QRect(interior.left(), rect.top() + 6, interior.width(), 20), alineacion, principal)
+                chica = self._fuente(option.font, 12)
+                pintor.setFont(chica)
+                pintor.setPen(QColor(p["mute"]))
+                pintor.drawText(QRect(interior.left(), rect.top() + 25, interior.width(), 16), alineacion,
+                                QFontMetrics(chica).elidedText(sub, Qt.ElideRight, interior.width()))
+            else:
+                pintor.drawText(interior, alineacion, principal)
+        pintor.restore()
+
+
+class VistaNacional(QScrollArea):
+    """Cuerpo de «Vista nacional» (Guerrero, S10): KPI, promedios por regional y por compromiso, y el ranking.
+
+    Solo calcula con la API de `metas2027_evaluacion` (`evaluar_infoplazas`, `resumen_nacional`, `ranking`,
+    `banda_decimas`) sobre `ctx.nacional` (catálogo + registros por Infoplaza); no accede a datos ni a la nube.
+    Las abiertas del catálogo cuentan todas y una sin informe vale 0 % (D3); las cerradas no cuentan.
+    El filtro regional y la búsqueda solo afectan a la tabla (los KPI y promedios son nacionales). Las acciones
+    salen por callbacks: recordar el filtro y abrir una Infoplaza (clic en su fila).
+    """
+
+    def __init__(self, ctx: "ContextoVista", regional: str = "", busqueda: str = "", al_filtrar=None,
+                 al_abrir_infoplaza=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Scroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.oscuro = ctx.oscuro
+        self.paleta = ctx.paleta
+        self._cb_filtrar = al_filtrar or (lambda regional, busqueda: None)
+        self._cb_abrir = al_abrir_infoplaza or (lambda numero: None)
+        # Atributos que las pruebas y las capturas leen
+        self.kpi_valor: Dict[str, QLabel] = {}
+        self.kpi_titulo: Dict[str, QLabel] = {}
+        self.conteo_bandas: Dict[str, QLabel] = {}
+        self.rango_banda: Dict[str, QLabel] = {}
+        self.filas_regional: List[Tuple[QLabel, BarraProgreso, QLabel]] = []
+        self.filas_compromiso: Dict[str, Tuple[QLabel, BarraProgreso, QLabel]] = {}
+        self.chips_pendientes: List[Tuple[QLabel, QLabel]] = []
+        self.lbl_vacio = self.lbl_ranking_titulo = self.lbl_sin_resultados = self.lbl_hint = self.lbl_conteo = None
+        self.combo_regional = self.buscador = self.btn_exportar = self.tabla = self.delegado = None
+        self.numeros: List[int] = []
+        self.resumen = None
+        self.filas: List[Any] = []
+        self._regional, self._busqueda = regional or "", busqueda or ""
+
+        nacional = ctx.nacional
+        catalogo = getattr(nacional, "infoplazas", None) or ctx.catalogo or []
+        registros = getattr(nacional, "registros", None) or {}
+        if ctx.mes:
+            self.filas = evaluacion.evaluar_infoplazas(catalogo, registros, ctx.mes[0], ctx.mes[1], ctx.hoy)
+
+        interior = QWidget()
+        interior.setObjectName("M27ScrollInterior")
+        self._raiz = QVBoxLayout(interior)
+        self._raiz.setContentsMargins(14, 14, 14, 14)
+        self._raiz.setSpacing(12)
+        if not self.filas:
+            self._construir_vacio(ctx)
+        else:
+            self.resumen = evaluacion.resumen_nacional(self.filas)
+            self._raiz.addLayout(self._construir_kpi())
+            fila = QHBoxLayout()
+            fila.setSpacing(12)
+            fila.addWidget(self._construir_regionales(), 1)
+            fila.addWidget(self._construir_compromisos(), 1)
+            self._raiz.addLayout(fila)
+            self._raiz.addWidget(self._construir_ranking(ctx))
+        self._raiz.addStretch(1)
+        self.setWidget(interior)
+        self.viewport().setAutoFillBackground(False)
+
+    # ----- estados vacíos -----
+    def _construir_vacio(self, ctx):
+        marco, caja = _tarjeta()
+        if ctx.mes is None:
+            texto = TEXTO_SIN_INICIO
+        elif not evaluacion.mes_iniciado(ctx.mes[0], ctx.mes[1], ctx.hoy):
+            texto = f"{evaluacion.nombre_mes_anio(*ctx.mes)} aún no inicia."
+        else:
+            texto = "No hay Infoplazas abiertas en el catálogo."
+        self.lbl_vacio = _etiqueta(texto, "M27Vacio", ajustar=True)
+        caja.addWidget(self.lbl_vacio)
+        self._raiz.addWidget(marco)
+
+    # ----- KPI (S10 a) -----
+    def _kpi(self, clave: str, titulo: str, valor: str, nota: str, color: Optional[str] = None) -> QWidget:
+        marco, caja = _tarjeta()
+        caja.setSpacing(2)
+        lbl_valor = _etiqueta(valor, "M27KpiValor")
+        if color:
+            lbl_valor.setStyleSheet(f"color: {color};")
+        lbl_titulo = _etiqueta(titulo, "M27KpiTitulo", ajustar=True)
+        caja.addWidget(lbl_valor)
+        caja.addWidget(lbl_titulo)
+        caja.addWidget(_etiqueta(nota, "M27KpiNota", ajustar=True))
+        caja.addStretch(1)
+        self.kpi_valor[clave], self.kpi_titulo[clave] = lbl_valor, lbl_titulo
+        return marco
+
+    def _construir_kpi(self) -> QHBoxLayout:
+        r = self.resumen
+        maximo = sum(f.evaluacion.total_decimas >= evaluacion.MAXIMO_DECIMAS for f in self.filas)
+        banda_promedio = evaluacion.banda_decimas(r.promedio_decimas)
+        fila = QHBoxLayout()
+        fila.setSpacing(12)
+        tarjetas = [
+            self._kpi("promedio", "Cumplimiento promedio nacional", f"{decimas_texto(r.promedio_decimas)} %",
+                      f"{r.n_infoplazas} Infoplazas abiertas · sin informe = 0 %", COLORES_BANDA[banda_promedio]),
+            self._kpi("maximo", f"Al máximo posible ({int(evaluacion.MAXIMO)} %)", str(maximo),
+                      f"con un total de {evaluacion.MAXIMO:.1f} %", COLORES_BANDA["verde"] if maximo else None),
+            self._kpi("bajo", f"Por debajo de {evaluacion.UMBRAL_AMBAR:.0f} %", str(r.bajo),
+                      "sin contar las que no tienen registros", COLORES_BANDA["rojo"] if r.bajo else None),
+            self._kpi("sin_registros", "Sin registros en el mes", str(r.sin_registros), "cuentan 0 % en el promedio"),
+            self._construir_bandas(),
+        ]
+        self.kpi_valor["promedio"].setProperty("banda", banda_promedio)
+        for tarjeta in tarjetas:
+            fila.addWidget(tarjeta, 1)
+        return fila
+
+    def _construir_bandas(self) -> QWidget:
+        marco, caja = _tarjeta()
+        caja.setSpacing(4)
+        caja.addWidget(_etiqueta("Infoplazas por banda", "M27KpiTitulo"))
+        rangos = {"verde": f"≥ {evaluacion.UMBRAL_VERDE:.1f} %",
+                  "ambar": f"{evaluacion.UMBRAL_AMBAR:.1f} – {evaluacion.UMBRAL_VERDE - 0.1:.1f} %",
+                  "rojo": f"< {evaluacion.UMBRAL_AMBAR:.1f} %"}
+        for banda_, texto in rangos.items():
+            fila = QHBoxLayout()
+            fila.setSpacing(8)
+            punto = _etiqueta("●", "M27BandaRango")
+            punto.setStyleSheet(f"color: {COLORES_BANDA[banda_]};")
+            conteo = _etiqueta(str(self.resumen.conteo_bandas[banda_]), "M27BandaConteo")
+            conteo.setMinimumWidth(34)
+            rango = _etiqueta(texto, "M27BandaRango")
+            fila.addWidget(punto)
+            fila.addWidget(conteo)
+            fila.addWidget(rango)
+            fila.addStretch(1)
+            caja.addLayout(fila)
+            self.conteo_bandas[banda_], self.rango_banda[banda_] = conteo, rango
+        caja.addStretch(1)
+        return marco
+
+    # ----- promedios (S10 b) -----
+    def _fila_barra(self, cuadricula: QGridLayout, fila: int, nombre: str, fraccion: float, color: str, valor: str,
+                    tooltip: str = ""):
+        lbl_nombre = _etiqueta(nombre, "M27BarraNombre")
+        lbl_nombre.setMinimumWidth(150)
+        barra = BarraProgreso(min(max(fraccion, 0.0), 1.0), color, self.paleta["pista"])
+        lbl_valor = _etiqueta(valor, "M27BarraValor", Qt.AlignRight | Qt.AlignVCenter)
+        lbl_valor.setMinimumWidth(70)
+        if tooltip:
+            for w in (lbl_nombre, barra, lbl_valor):
+                w.setToolTip(tooltip)
+        cuadricula.addWidget(lbl_nombre, fila, 0)
+        cuadricula.addWidget(barra, fila, 1)
+        cuadricula.addWidget(lbl_valor, fila, 2)
+        return lbl_nombre, barra, lbl_valor
+
+    def _construir_regionales(self) -> QWidget:
+        marco, caja = _tarjeta()
+        caja.addWidget(_etiqueta("Promedio por Regional", "M27TarjetaTitulo"))
+        cuadricula = QGridLayout()
+        cuadricula.setHorizontalSpacing(12)
+        cuadricula.setVerticalSpacing(9)
+        cuadricula.setColumnStretch(1, 1)
+        for i, reg in enumerate(self.resumen.por_regional):
+            color = COLORES_BANDA[evaluacion.banda_decimas(reg.promedio_decimas)]
+            self.filas_regional.append(self._fila_barra(
+                cuadricula, i, reg.regional or "—", reg.promedio / ESCALA_BARRA, color,
+                f"{decimas_texto(reg.promedio_decimas)} %",
+                f"{reg.n_infoplazas} Infoplaza{'' if reg.n_infoplazas == 1 else 's'} abiertas"))
+        caja.addLayout(cuadricula)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_compromisos(self) -> QWidget:
+        marco, caja = _tarjeta()
+        caja.addWidget(_etiqueta("Promedio nacional por compromiso", "M27TarjetaTitulo"))
+        cuadricula = QGridLayout()
+        cuadricula.setHorizontalSpacing(12)
+        cuadricula.setVerticalSpacing(9)
+        cuadricula.setColumnStretch(1, 1)
+        fila = 0
+        for clave, c in self.resumen.por_compromiso.items():
+            self.filas_compromiso[clave] = self._fila_barra(
+                cuadricula, fila, c.nombre, c.pct_decimas / (c.valor * 10), self.paleta["cian"],
+                f"{decimas_texto(c.pct_decimas)}/{c.valor}", "Media de las Infoplazas abiertas")
+            fila += 1
+        for pendiente in evaluacion.PENDIENTES:
+            nombre = _etiqueta(pendiente.nombre, "M27BarraNombre")
+            nombre.setMinimumWidth(150)
+            chip = _etiqueta(pendiente.texto, "M27ChipPendiente")
+            cuadricula.addWidget(nombre, fila, 0)
+            cuadricula.addWidget(chip, fila, 1, 1, 2, Qt.AlignLeft)
+            self.chips_pendientes.append((nombre, chip))
+            fila += 1
+        caja.addLayout(cuadricula)
+        caja.addStretch(1)
+        return marco
+
+    # ----- ranking (S10 c) -----
+    def _construir_ranking(self, ctx) -> QWidget:
+        marco, caja = _tarjeta()
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(10)
+        self.lbl_ranking_titulo = _etiqueta(f"Ranking — {evaluacion.nombre_mes_anio(*ctx.mes)}", "M27TarjetaTitulo")
+        cabecera.addWidget(self.lbl_ranking_titulo)
+        cabecera.addStretch(1)
+
+        self.combo_regional = QComboBox()
+        self.combo_regional.setFixedHeight(ALTO_CONTROL)
+        self.combo_regional.setMinimumWidth(200)
+        self.combo_regional.addItem(TEXTO_TODAS_REGIONALES, "")
+        for regional in sorted({f.regional for f in self.filas if f.regional}, key=str.casefold):
+            self.combo_regional.addItem(regional, regional)
+        indice = self.combo_regional.findData(self._regional)
+        self.combo_regional.setCurrentIndex(max(indice, 0))
+        self._regional = self.combo_regional.currentData() or ""
+        self.buscador = QLineEdit()
+        self.buscador.setObjectName("M27Buscador")
+        self.buscador.setPlaceholderText("Buscar Infoplaza o N.º")
+        self.buscador.setClearButtonEnabled(True)
+        self.buscador.setFixedHeight(ALTO_CONTROL)
+        self.buscador.setMinimumWidth(240)
+        self.buscador.setText(self._busqueda)
+        self.btn_exportar = QPushButton(TEXTO_EXPORTAR)
+        self.btn_exportar.setObjectName("M27Exportar")
+        self.btn_exportar.setEnabled(False)               # T11 lo conecta
+        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR)
+        cabecera.addWidget(self.combo_regional)
+        cabecera.addWidget(self.buscador)
+        cabecera.addWidget(self.btn_exportar)
+        caja.addLayout(cabecera)
+
+        self.tabla = self._crear_tabla()
+        caja.addWidget(self.tabla)
+        self.lbl_sin_resultados = _etiqueta("Sin resultados.", "M27Vacio")
+        caja.addWidget(self.lbl_sin_resultados)
+        pie = QHBoxLayout()
+        self.lbl_hint = _etiqueta("Clic en una fila para abrir el detalle de esa Infoplaza.", "M27TarjetaNota")
+        self.lbl_conteo = _etiqueta("", "M27TarjetaNota", Qt.AlignRight | Qt.AlignVCenter)
+        pie.addWidget(self.lbl_hint)
+        pie.addStretch(1)
+        pie.addWidget(self.lbl_conteo)
+        caja.addLayout(pie)
+
+        self._llenar()
+        self.combo_regional.currentIndexChanged.connect(self._al_filtrar)
+        self.buscador.textChanged.connect(self._al_filtrar)
+        return marco
+
+    def _crear_tabla(self) -> QTableWidget:
+        tabla = QTableWidget(0, len(COLUMNAS_RANKING))
+        tabla.setObjectName("M27Ranking")
+        tabla.setHorizontalHeaderLabels([c[0] for c in COLUMNAS_RANKING])
+        tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        tabla.setSelectionMode(QAbstractItemView.NoSelection)
+        tabla.setFocusPolicy(Qt.NoFocus)
+        tabla.setShowGrid(False)
+        tabla.setMouseTracking(True)
+        tabla.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)       # la página entera se desplaza, no la tabla
+        tabla.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tabla.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        tabla.verticalHeader().setVisible(False)
+        tabla.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        tabla.verticalHeader().setDefaultSectionSize(ALTO_FILA)
+        encabezado = tabla.horizontalHeader()
+        encabezado.setFixedHeight(ALTO_ENCABEZADO)
+        encabezado.setHighlightSections(False)
+        encabezado.setSectionsClickable(False)
+        encabezado.setStretchLastSection(False)
+        for c, (_, ancho, derecha, tooltip) in enumerate(COLUMNAS_RANKING):
+            if ancho:
+                encabezado.setSectionResizeMode(c, QHeaderView.Fixed)
+                encabezado.resizeSection(c, ancho)
+            else:
+                encabezado.setSectionResizeMode(c, QHeaderView.Stretch)
+            item = tabla.horizontalHeaderItem(c)
+            item.setTextAlignment(_DERECHA if derecha else _IZQUIERDA)
+            if tooltip:
+                item.setToolTip(tooltip)
+        self.delegado = _DelegadoRanking(self.paleta, tabla)
+        tabla.setItemDelegate(self.delegado)
+        tabla.viewport().setCursor(Qt.PointingHandCursor)
+        tabla.viewport().installEventFilter(self)
+        tabla.entered.connect(self._al_entrar_en_fila)
+        tabla.cellClicked.connect(self._al_clic_en_fila)
+        return tabla
+
+    @staticmethod
+    def _item(texto: str, derecha: bool = False, sub: Optional[str] = None, chip: Optional[str] = None,
+              negrita: bool = False, apagado: bool = False) -> QTableWidgetItem:
+        item = QTableWidgetItem(texto)
+        item.setFlags(Qt.ItemIsEnabled)
+        item.setTextAlignment(_DERECHA if derecha else _IZQUIERDA)
+        if sub:
+            item.setData(ROL_SUB, sub)
+        if chip:
+            item.setData(ROL_CHIP, chip)
+        if negrita:
+            item.setData(ROL_NEGRITA, True)
+        if apagado:
+            item.setData(ROL_APAGADO, True)
+        return item
+
+    def _llenar(self):
+        """Vuelve a pintar la tabla con el filtro y la búsqueda actuales (`evaluacion.ranking`, puestos seguidos, D4)."""
+        puestos = evaluacion.ranking(self.filas, self._regional or None, self._busqueda)
+        tabla = self.tabla
+        tabla.setUpdatesEnabled(False)
+        tabla.clearContents()
+        tabla.setRowCount(len(puestos))
+        self.numeros = []
+        for r, puesto in enumerate(puestos):
+            fila, e = puesto.fila, puesto.fila.evaluacion
+            self.numeros.append(fila.numero)
+            tabla.setItem(r, 0, self._item(str(puesto.posicion), apagado=True))
+            tabla.setItem(r, 1, self._item(fila.nombre or f"Infoplaza {fila.numero}", sub=f"N.º {fila.numero}", negrita=True))
+            tabla.setItem(r, 2, self._item(fila.regional or "—"))
+            for clave, columna in COL_COMPROMISO.items():
+                c = e.compromiso(clave)
+                tabla.setItem(r, columna, self._item(decimas_texto(c.decimas), True, sub=f"{c.puntos} pts"))
+            for columna in (5, 7, 8):
+                tabla.setItem(r, columna, self._item("—", True, apagado=True))
+            if e.sin_registros:
+                total = self._item(TEXTO_SIN_REGISTROS, True, chip=COLORES_BANDA["rojo"])
+            else:
+                total = self._item(f"{decimas_texto(e.total_decimas)} %", True, chip=COLORES_BANDA[e.banda])
+            tabla.setItem(r, COL_TOTAL, total)
+        tabla.setFixedHeight(ALTO_ENCABEZADO + ALTO_FILA * len(puestos) + 2)
+        tabla.setUpdatesEnabled(True)
+        total_filas = len(self.filas)
+        self.lbl_conteo.setText(f"{len(puestos)} de {total_filas} Infoplaza{'' if total_filas == 1 else 's'}")
+        tabla.setVisible(bool(puestos))
+        self.lbl_sin_resultados.setVisible(not puestos)
+
+    def celda(self, fila: int, columna: int) -> Tuple[str, Optional[str], Optional[str]]:
+        """(texto, segunda línea, color del chip) de una celda del ranking; lo que no tiene es None."""
+        item = self.tabla.item(fila, columna)
+        return item.text(), item.data(ROL_SUB) or None, item.data(ROL_CHIP) or None
+
+    # ----- interacción -----
+    def _al_filtrar(self, *_):
+        self._regional = self.combo_regional.currentData() or ""
+        self._busqueda = self.buscador.text()
+        self._llenar()
+        self._cb_filtrar(self._regional, self._busqueda)
+
+    def _al_entrar_en_fila(self, indice):
+        self.delegado.fila_resaltada = indice.row()
+        self.tabla.viewport().update()
+
+    def eventFilter(self, objeto, evento):
+        if self.tabla is not None and objeto is self.tabla.viewport() and evento.type() == QEvent.Leave:
+            self.delegado.fila_resaltada = -1
+            self.tabla.viewport().update()
+        return super().eventFilter(objeto, evento)
+
+    def _al_clic_en_fila(self, fila: int, _columna: int):
+        if 0 <= fila < len(self.numeros):
+            self._cb_abrir(self.numeros[fila])
+
+
+# ---------------------------------------------------------------------------
 # Widget principal
 # ---------------------------------------------------------------------------
 class Metas2027Widget(QWidget):
@@ -890,6 +1366,8 @@ class Metas2027Widget(QWidget):
         self._mes_en_curso: Optional[Tuple[int, int]] = None
         self._infoplaza_sel: Optional[int] = None
         self._comp_sel = COMPROMISOS_ACTIVOS[0]     # compromiso cuyo detalle se ve en «Mi cumplimiento» (S7)
+        self._nac_regional = ""                      # filtro regional y búsqueda del ranking de «Vista nacional» (S10)
+        self._nac_busqueda = ""
         self._fuentes: Dict[Tuple, _Fuente] = {}
         self._paginas: Dict[str, _PaginaPestana] = {}
 
@@ -1441,7 +1919,13 @@ class Metas2027Widget(QWidget):
             pass                                             # el atajo es una comodidad: nunca debe romper la pantalla
 
     def _render_vista_nacional(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx, self._resumen_nacional(ctx))
+        """«Vista nacional» (T7, S10): el filtro regional y la búsqueda se recuerdan aquí entre pintados."""
+        return VistaNacional(ctx, self._nac_regional, self._nac_busqueda, al_filtrar=self._recordar_filtro_nacional,
+                             al_abrir_infoplaza=self.abrir_detalle_infoplaza)
+
+    def _recordar_filtro_nacional(self, regional: str, busqueda: str):
+        """La vista filtra su tabla sin volver a pintarse (no pierde el foco del buscador); aquí solo se guarda."""
+        self._nac_regional, self._nac_busqueda = regional or "", busqueda or ""
 
     def _render_acumulado(self, ctx: ContextoVista) -> QWidget:
         return self._marcador(ctx, self._resumen_nacional(ctx))
