@@ -56,7 +56,7 @@ Out of scope: Etapa 3 (Desafío: tab «Desafío del mes» `index.html:405-435`, 
 | T3 Histórico data: migration SQL `metas_historico_2025_2026` + one-time import + read helper — **HIGH RISK: data/schema** (new Supabase table; user runs the SQL, backup first, as Etapa 1 L4) | S12 | blocked by D9/D10; worker + verify | `46a944b` |
 | T4 Menu insertion: sidebar button id 6, page appended at index 6, refresh on show, Guerrero notification — **HIGH RISK: shared code** (`ADA_Nova.py`, main window; existing lines listed in S4 stay untouched) | S4, S5, S14 | worker + verify (diff check of untouched lines, manual run) | `7d70d15` |
 | T5 Widget shell `metas2027_module.py`: header, role tabs, month/Infoplaza selectors, empty/loading/error states, theme | S5, S6, S14 | worker, test-first where testable | 7b5c779 |
-| T6 «Mi cumplimiento» / «Detalle por Infoplaza»: top row, tiles, Detalle table, tira mes a mes | S7, S8, S9 | worker, test-first for the view model | — |
+| T6 «Mi cumplimiento» / «Detalle por Infoplaza»: top row, tiles, Detalle table, tira mes a mes | S7, S8, S9 | worker, test-first for the view model | 4613e6c |
 | T7 «Vista nacional»: KPIs, averages, ranking with filters/search/click-through | S10 | worker, test-first for ranking/filter | — |
 | T8 «Acumulado»: range selectors, KPIs, per-month table | S11 | worker, test-first | — |
 | T9 «Histórico 2025–2026» view (read only) | S12 | worker (after T3) | — |
