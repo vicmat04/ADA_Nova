@@ -32,7 +32,7 @@ CATALOGO = [
 ]
 LOCAL = {"capacitaciones": [{"mes": "Diciembre", "anio": 2026}], "virtuales": [], "actividades": []}
 REMOTO = {"capacitaciones": [], "virtuales": [], "actividades": [{"mes": "Octubre", "anio": 2026}]}
-DINAMIZADOR = ["Mi cumplimiento", "Histórico 2025–2026", "Reglas y datos"]
+DINAMIZADOR = ["Mi cumplimiento", "Acumulado", "Histórico 2025–2026", "Reglas y datos"]
 GUERRERO = ["Vista nacional", "Detalle por Infoplaza", "Acumulado", "Histórico 2025–2026", "Reglas y datos"]
 
 
@@ -114,10 +114,10 @@ class Metas2027ShellBase(unittest.TestCase):
 
 
 class PestanasPorRolTest(Metas2027ShellBase):
-    def test_dinamizador_ve_tres_pestanas_en_orden(self):
+    def test_dinamizador_ve_cuatro_pestanas_en_orden(self):
         w = self.crear()
         self.assertEqual(self.nombres(w), DINAMIZADOR)
-        self.assertEqual(w.claves_pestanas(), ["mes", "hist", "reglas"])
+        self.assertEqual(w.claves_pestanas(), ["mes", "acu", "hist", "reglas"])
         self.assertEqual(w.pestana_actual(), "mes")
 
     def test_guerrero_ve_cinco_pestanas_en_orden(self):
@@ -628,6 +628,19 @@ class PreservaPlaceholderTest(Metas2027ShellBase):
             self.assertNotIn(prohibido, fuente)
         lineas = [l for l in fuente.splitlines() if l.startswith(("import ", "from "))]
         self.assertFalse([l for l in lineas if "metas2027_datos" in l or "supabase" in l], lineas)
+
+
+class AcumuladoDinamizadorTest(Metas2027ShellBase):
+    """L11: "Acumulado también para el Dinamizador" (only its own Infoplaza)."""
+
+    def test_dinamizador_acumulado_usa_su_infoplaza(self):
+        w = self.crear(guerrero=False)
+        self.assertEqual(w._fuentes_de("acu"), w._fuentes_de("mes"))
+        self.assertNotIn(("nacional",), w._fuentes_de("acu"))
+
+    def test_guerrero_acumulado_sigue_siendo_nacional(self):
+        w = self.crear(guerrero=True)
+        self.assertEqual(w._fuentes_de("acu"), [("nacional",)])
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ TITULOS_PESTANA = {
     "hist": "Histórico 2025–2026",
     "reglas": "Reglas y datos",
 }
-PESTANAS_DINAMIZADOR = ("mes", "hist", "reglas")
+PESTANAS_DINAMIZADOR = ("mes", "acu", "hist", "reglas")  # L11: Acumulado also for the Dinamizador
 PESTANAS_GUERRERO = ("nac", "ip", "acu", "hist", "reglas")
 PESTANAS_CON_MES = ("mes", "nac", "ip")          # S6: dónde se muestra el selector de mes
 RENDERIZADORES = {
@@ -626,6 +626,8 @@ class Metas2027Widget(QWidget):
     # ----- fuentes de datos -----
     def _fuentes_de(self, clave: str) -> List[Tuple]:
         """Fuentes de las que depende el cuerpo de una pestaña."""
+        if clave == "acu" and not self.modo_guerrero_activo:
+            clave = "mes"  # the Dinamizador's Acumulado covers only its own Infoplaza
         if clave in ("nac", "acu"):
             return [("nacional",)]
         if clave == "mes":
@@ -781,6 +783,8 @@ class Metas2027Widget(QWidget):
         if not self._meses:
             return "vacio", TEXTO_SIN_INICIO, None
         fuentes = self._fuentes
+        if clave == "acu" and not self.modo_guerrero_activo:
+            clave = "mes"  # same data as Mi cumplimiento; the tab keeps its own render hook
         if clave in ("nac", "acu"):
             pendiente = self._estado_de(fuentes.get(("nacional",)), "Cargando datos nacionales…")
             if pendiente:
