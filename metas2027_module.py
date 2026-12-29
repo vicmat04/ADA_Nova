@@ -45,7 +45,7 @@ from pathlib import Path
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, pyqtSignal, pyqtSlot
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (
     QAbstractItemView, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -55,6 +55,7 @@ from PyQt5.QtWidgets import (
 import metas2027_evaluacion as evaluacion
 import metas2027_reglas as reglas
 
+PRECARGA_RETARDO_INICIO_MS = 3000   # ms: con el Modo Guerrero ya activo al arrancar, la precarga espera a que la ventana esté lista
 VIGENCIA_REMOTO = 300.0     # s: lo bajado de la nube (nacional / otra Infoplaza) se reutiliza al volver a mostrar la página
 ALTO_CONTROL = 38
 
@@ -911,11 +912,14 @@ TEXTO_TODAS_REGIONALES = "Todas las regionales"
 TEXTO_SIN_REGISTROS = "sin registros"
 TEXTO_EXPORTAR = "📥 Exportar Excel"
 TOOLTIP_EXPORTAR = "Disponible en T11"
-COL_TOTAL = 9
-COL_COMPROMISO = {"capacitaciones": 3, "virtuales": 4, "actividades": 6}
+COL_NUMERO, COL_NOMBRE, COL_REGIONAL = 1, 2, 3
+COL_PENDIENTES = (6, 8, 9)               # Formac., Redes y Desafío: «—» (D12)
+COL_TOTAL = 10
+COL_COMPROMISO = {"capacitaciones": 4, "virtuales": 5, "actividades": 7}
 # (encabezado, ancho en px (0 = el resto), a la derecha, tooltip). Los pendientes llevan su texto en el encabezado (D12).
 COLUMNAS_RANKING = (
     ("#", 48, False, ""),
+    ("N.º", 64, False, ""),
     ("Infoplaza", 0, False, ""),
     ("Regional", 120, False, ""),
     (f"Presenc. /{reglas.COMPROMISOS['capacitaciones'].valor}", 100, True, ""),
@@ -1301,12 +1305,13 @@ class VistaNacional(QScrollArea):
             fila, e = puesto.fila, puesto.fila.evaluacion
             self.numeros.append(fila.numero)
             tabla.setItem(r, 0, self._item(str(puesto.posicion), apagado=True))
-            tabla.setItem(r, 1, self._item(fila.nombre or f"Infoplaza {fila.numero}", sub=f"N.º {fila.numero}", negrita=True))
-            tabla.setItem(r, 2, self._item(fila.regional or "—"))
+            tabla.setItem(r, COL_NUMERO, self._item(str(fila.numero), apagado=True))
+            tabla.setItem(r, COL_NOMBRE, self._item(fila.nombre or f"Infoplaza {fila.numero}", negrita=True))
+            tabla.setItem(r, COL_REGIONAL, self._item(fila.regional or "—"))
             for clave, columna in COL_COMPROMISO.items():
                 c = e.compromiso(clave)
                 tabla.setItem(r, columna, self._item(decimas_texto(c.decimas), True, sub=f"{c.puntos} pts"))
-            for columna in (5, 7, 8):
+            for columna in COL_PENDIENTES:
                 tabla.setItem(r, columna, self._item("—", True, apagado=True))
             if e.sin_registros:
                 total = self._item(TEXTO_SIN_REGISTROS, True, chip=COLORES_BANDA["rojo"])
@@ -1370,12 +1375,18 @@ class Metas2027Widget(QWidget):
         self._nac_busqueda = ""
         self._fuentes: Dict[Tuple, _Fuente] = {}
         self._paginas: Dict[str, _PaginaPestana] = {}
+        # Precarga de lo nacional con el Modo Guerrero activo (S14): un solo temporizador, sin hilos duplicados.
+        self._timer_precarga = QTimer(self)
+        self._timer_precarga.setSingleShot(True)
+        self._timer_precarga.timeout.connect(self._precargar_nacional)
 
         self._construir()
         self._reconstruir_meses()
         self._reconstruir_pestanas()
         self._actualizar_encabezado()
         self.update_theme(self.is_dark_mode)
+        if self.modo_guerrero_activo:
+            self._programar_precarga()               # Modo Guerrero guardado como activo: precarga tras mostrarse la ventana
 
     # ----- construcción -----
     def _construir(self):
@@ -1469,13 +1480,34 @@ class Metas2027Widget(QWidget):
         nuevo = activo is True
         cambio = nuevo != self.modo_guerrero_activo
         self.modo_guerrero_activo = nuevo
+        if not nuevo:
+            self._timer_precarga.stop()              # apagado: ninguna precarga pendiente
         if not cambio:
+            if nuevo:
+                self._programar_precarga()           # reafirmado (p. ej. al arrancar): precarga diferida
             return
+        if nuevo:
+            self._precargar_nacional("refresco")     # recién activado: arranca ya (iniciar el hilo no bloquea la UI)
         self._reconstruir_pestanas()
         self._actualizar_encabezado()
         if self.isVisible():
             self._cargar_pestana_actual()
         self._render_actual()
+
+    def _programar_precarga(self):
+        """Con el Modo Guerrero ya activo (arranque): precarga lo nacional un rato después, sin frenar la ventana."""
+        if not self._timer_precarga.isActive():
+            self._timer_precarga.start(PRECARGA_RETARDO_INICIO_MS)
+
+    def _precargar_nacional(self, modo: str = "pestana"):
+        """Baja los datos nacionales en segundo plano para que «Vista nacional» esté lista al abrir la página.
+
+        Solo con el Modo Guerrero activo y meses por evaluar. `_cargar` no duplica una descarga en curso y
+        respeta la vigencia: lo vigente se reutiliza; «refresco» además repite un fallo o lo caducado.
+        """
+        if not self.modo_guerrero_activo or not self._meses:
+            return
+        self._cargar(("nacional",), modo)
 
     def update_theme(self, is_dark: bool):
         """Colores de toda la página según tema claro/oscuro (misma paleta que el Informe)."""

@@ -50,7 +50,7 @@ R50 = regs(caps=[cap("Diciembre")] * 3, acts=[act("Diciembre")])                
 R99 = regs(caps=[cap("Diciembre")] * 3, cvs=[cv("Diciembre")] * 6, acts=[act("Diciembre")] * 2)
 R701 = regs(caps=[cap("Noviembre")] * 3)                                           # solo noviembre: 35.0
 REGISTROS = {613: R613, 273: R273, 4: R4, 50: R50, 99: R99, 701: R701}              # 700 no tiene informe
-ENCABEZADOS = ["#", "Infoplaza", "Regional", "Presenc. /35", "Virtual /15", "Formac. /20", "Activ. /15",
+ENCABEZADOS = ["#", "N.º", "Infoplaza", "Regional", "Presenc. /35", "Virtual /15", "Formac. /20", "Activ. /15",
                "Redes /15", "Desafío", "Total mes"]
 
 
@@ -188,10 +188,27 @@ class RankingTest(NacionalBase):
         v = self.vista(self.abrir())
         t = v.tabla
         self.assertEqual([t.horizontalHeaderItem(c).text() for c in range(t.columnCount())], ENCABEZADOS)
-        for c in (5, 7, 8):
+        for c in (6, 8, 9):
             self.assertEqual(t.horizontalHeaderItem(c).toolTip(), "Pendiente de definir", ENCABEZADOS[c])
-        for c in (0, 1, 2, 3, 4, 6, 9):
+        for c in (0, 1, 2, 3, 4, 5, 7, 10):
             self.assertEqual(t.horizontalHeaderItem(c).toolTip(), "")
+
+    def test_numero_en_su_propia_columna_justo_despues_del_puesto(self):
+        v = self.vista(self.abrir())
+        t = v.tabla
+        self.assertEqual(t.columnCount(), 11)
+        self.assertEqual([t.horizontalHeaderItem(c).text() for c in range(4)], ["#", "N.º", "Infoplaza", "Regional"])
+        self.assertEqual(self.columna(v, 1), [str(n) for n in v.numeros])
+        for r in range(t.rowCount()):
+            self.assertIsNone(v.celda(r, 2)[1])                           # la celda de Infoplaza lleva solo el nombre
+            self.assertNotIn("N.º", v.celda(r, 2)[0])
+
+    def test_orden_de_las_columnas_del_ranking(self):
+        v = self.vista(self.abrir())
+        t = v.tabla
+        self.assertEqual([t.horizontalHeaderItem(c).text() for c in range(t.columnCount())],
+                         ["#", "N.º", "Infoplaza", "Regional", "Presenc. /35", "Virtual /15", "Formac. /20",
+                          "Activ. /15", "Redes /15", "Desafío", "Total mes"])
 
     def test_titulo_con_el_mes(self):
         v = self.vista(self.abrir())
@@ -206,65 +223,68 @@ class RankingTest(NacionalBase):
     def test_puestos_seguidos_sin_compartir_el_empate(self):
         v = self.vista(self.abrir())
         self.assertEqual(self.columna(v, 0), ["1", "2", "3", "4", "5", "6"])
-        self.assertEqual([v.celda(r, 3)[0] for r in (1, 2)], ["35.0", "35.0"])       # 4 y 50 empatan en 47.0
-        self.assertEqual(v.celda(1, 9)[0], v.celda(2, 9)[0])
+        self.assertEqual([v.celda(r, 4)[0] for r in (1, 2)], ["35.0", "35.0"])       # 4 y 50 empatan en 47.0
+        self.assertEqual(v.celda(1, 10)[0], v.celda(2, 10)[0])
 
     def test_celdas_de_la_primera_fila(self):
         v = self.vista(self.abrir())
-        self.assertEqual(v.celda(0, 1)[:2], ("El Carate", "N.º 613"))
-        self.assertEqual(v.celda(0, 2)[0], "Los Santos")
-        self.assertEqual(v.celda(0, 3)[:2], ("35.0", "30 pts"))
-        self.assertEqual(v.celda(0, 4)[:2], ("15.0", "42 pts"))
-        self.assertEqual(v.celda(0, 6)[:2], ("15.0", "16 pts"))
-        self.assertEqual(v.celda(0, 9)[0], "65.0 %")
+        self.assertEqual(v.celda(0, 1)[:2], ("613", None))
+        self.assertEqual(v.celda(0, 2)[:2], ("El Carate", None))     # el nombre solo: el N.º tiene su columna
+        self.assertEqual(v.celda(0, 3)[0], "Los Santos")
+        self.assertEqual(v.celda(0, 4)[:2], ("35.0", "30 pts"))
+        self.assertEqual(v.celda(0, 5)[:2], ("15.0", "42 pts"))
+        self.assertEqual(v.celda(0, 7)[:2], ("15.0", "16 pts"))
+        self.assertEqual(v.celda(0, 10)[0], "65.0 %")
 
     def test_cada_celda_coincide_con_t1(self):
         v = self.vista(self.abrir())
         for r, puesto in enumerate(E.ranking(filas_t1())):
             e = puesto.fila.evaluacion
             self.assertEqual(v.celda(r, 0)[0], str(puesto.posicion))
-            self.assertEqual(v.celda(r, 1)[:2], (puesto.fila.nombre, f"N.º {puesto.fila.numero}"))
-            self.assertEqual(v.celda(r, 2)[0], puesto.fila.regional)
-            for columna, clave in ((3, "capacitaciones"), (4, "virtuales"), (6, "actividades")):
+            self.assertEqual(v.celda(r, 1)[:2], (str(puesto.fila.numero), None))
+            self.assertEqual(v.celda(r, 2)[:2], (puesto.fila.nombre, None))
+            self.assertEqual(v.celda(r, 3)[0], puesto.fila.regional)
+            for columna, clave in ((4, "capacitaciones"), (5, "virtuales"), (7, "actividades")):
                 c = e.compromiso(clave)
                 self.assertEqual(v.celda(r, columna)[:2], (f"{c.pct:.1f}", f"{c.puntos} pts"), (r, clave))
             if not e.sin_registros:
-                self.assertEqual(v.celda(r, 9)[0], f"{e.total:.1f} %")
+                self.assertEqual(v.celda(r, 10)[0], f"{e.total:.1f} %")
 
     def test_pendientes_son_una_raya_en_cada_fila(self):
         v = self.vista(self.abrir())
-        for columna in (5, 7, 8):
+        for columna in (6, 8, 9):
             self.assertEqual(set(self.columna(v, columna)), {"—"}, ENCABEZADOS[columna])
             self.assertIsNone(v.celda(0, columna)[1])
 
     def test_chip_de_total_con_el_color_de_su_banda(self):
         v = self.vista(self.abrir())
-        self.assertEqual(v.celda(0, 9)[2], VERDE)        # 65.0
-        self.assertEqual(v.celda(1, 9)[2], AMBAR)        # 47.0
-        self.assertEqual(v.celda(3, 9)[:3], ("35.3 %", None, ROJO))
+        self.assertEqual(v.celda(0, 10)[2], VERDE)       # 65.0
+        self.assertEqual(v.celda(1, 10)[2], AMBAR)       # 47.0
+        self.assertEqual(v.celda(3, 10)[:3], ("35.3 %", None, ROJO))
 
     def test_sin_registros_es_un_chip_rojo(self):
         v = self.vista(self.abrir())
         for r in (4, 5):
-            self.assertEqual(v.celda(r, 9), ("sin registros", None, ROJO))
-        self.assertEqual(v.celda(4, 3)[:2], ("0.0", "0 pts"))
+            self.assertEqual(v.celda(r, 10), ("sin registros", None, ROJO))
+        self.assertEqual(v.celda(4, 4)[:2], ("0.0", "0 pts"))
 
     def test_sin_informe_aparece_como_sin_registros_y_0_por_ciento(self):
         v = self.vista(self.abrir())
         fila = v.numeros.index(700)
-        self.assertEqual(v.celda(fila, 1)[:2], ("Sin Informe", "N.º 700"))
-        self.assertEqual(v.celda(fila, 9)[0], "sin registros")
-        self.assertEqual([v.celda(fila, c)[0] for c in (3, 4, 6)], ["0.0", "0.0", "0.0"])
+        self.assertEqual(v.celda(fila, 1)[0], "700")
+        self.assertEqual(v.celda(fila, 2)[:2], ("Sin Informe", None))
+        self.assertEqual(v.celda(fila, 10)[0], "sin registros")
+        self.assertEqual([v.celda(fila, c)[0] for c in (4, 5, 7)], ["0.0", "0.0", "0.0"])
 
     def test_cerrada_no_aparece_aunque_tenga_registros(self):
         v = self.vista(self.abrir())
-        self.assertNotIn("Antigua Cerrada", self.columna(v, 1))
+        self.assertNotIn("Antigua Cerrada", self.columna(v, 2))
         self.assertEqual(v.tabla.rowCount(), 6)
 
     def test_columnas_numericas_a_la_derecha(self):
         v = self.vista(self.abrir())
         derecha = int(Qt.AlignRight | Qt.AlignVCenter)
-        for c in range(3, 10):
+        for c in range(4, 11):
             self.assertEqual(int(v.tabla.item(0, c).textAlignment()), derecha, ENCABEZADOS[c])
             self.assertEqual(int(v.tabla.horizontalHeaderItem(c).textAlignment()), derecha, ENCABEZADOS[c])
 
@@ -276,7 +296,7 @@ class RankingTest(NacionalBase):
     def test_sin_widgets_por_fila(self):
         v = self.vista(self.abrir())
         self.assertEqual(v.tabla.viewport().findChildren(QWidget), [])
-        self.assertIsNone(v.tabla.cellWidget(0, 9))
+        self.assertIsNone(v.tabla.cellWidget(0, 10))
 
 
 class FiltrosTest(NacionalBase):
@@ -381,7 +401,7 @@ class MesTest(NacionalBase):
         self.assertEqual(v.kpi_valor["sin_registros"].text(), "6")
         self.assertEqual(v.kpi_valor["promedio"].text(), "0.0 %")
         self.assertEqual(v.numeros, sorted(v.numeros))                   # todos en 0.0: desempate por N.º
-        self.assertEqual(set(self.columna(v, 9)), {"sin registros"})
+        self.assertEqual(set(self.columna(v, 10)), {"sin registros"})
 
     def test_mes_que_aun_no_inicia(self):
         w = self.abrir()
@@ -439,6 +459,15 @@ class ClicEnFilaTest(NacionalBase):
         self.clic(w, v, 1)
         self.assertEqual(w.infoplaza_seleccionada(), 701)
 
+    def test_clic_en_la_celda_del_numero_abre_el_detalle(self):
+        w = self.abrir()
+        v = self.vista(w)
+        y = v.tabla.rowViewportPosition(1) + 10
+        x = v.tabla.columnViewportPosition(1) + 10
+        QTest.mouseClick(v.tabla.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+        self.assertEqual(w.infoplaza_seleccionada(), 4)
+        self.assertEqual(w.pestana_actual(), "ip")
+
     def test_clic_programatico_de_celda_tambien_abre(self):
         w = self.abrir()
         v = self.vista(w)
@@ -483,7 +512,7 @@ class TemaTest(NacionalBase):
     def test_los_colores_de_banda_son_los_mismos_en_ambos_temas(self):
         w = self.abrir(oscuro=True)
         v = self.vista(w)
-        self.assertEqual([v.celda(r, 9)[2] for r in (0, 1, 3)], [VERDE, AMBAR, ROJO])
+        self.assertEqual([v.celda(r, 10)[2] for r in (0, 1, 3)], [VERDE, AMBAR, ROJO])
 
     def test_la_hoja_de_estilo_cubre_buscador_y_tabla_en_ambos_temas(self):
         for oscuro in (False, True):

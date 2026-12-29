@@ -28,6 +28,7 @@ Histórico 2025-26 (T3/T9, copia fija en Supabase; solo GET)
     HISTORICO_TABLA, HISTORICO_METAS, HISTORICO_MESES        constantes del cierre 2025-26
     cargar_historico(manager=None, infoplaza_numero=None)    -> (filas | None, error)
 """
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
@@ -40,6 +41,7 @@ from cuatrimestral_supabase_manager import TABLAS_METAS2027
 
 Periodo = Tuple[int, int]      # (año, cuatrimestre)
 CLAVES = tuple(TABLAS_METAS2027)       # capacitaciones, virtuales, actividades
+MAX_HILOS_DESCARGA = 6         # descargas simultáneas (tablas × períodos + catálogo); pocas, para no saturar a Supabase
 
 
 # ---------------------------------------------------------------------------
@@ -120,23 +122,55 @@ class DatosNacionales:
     periodos: List[Periodo] = field(default_factory=list)
 
 
+def _descargar_en_paralelo(tareas: List[Any]) -> List[Tuple[Any, Optional[str]]]:
+    """Ejecuta `tareas` (funciones sin argumentos que devuelven (datos, error)) a la vez.
+
+    Devuelve los resultados EN EL ORDEN de `tareas` (no en el de llegada) hasta la primera con error: ese
+    orden es el de la versión secuencial, así el error informado y las filas unidas son los mismos. Si una
+    tarea falla, las que aún no empezaron se cancelan; una excepción se propaga como en la versión secuencial.
+    Cada tarea es un GET independiente: el manager solo comparte estado de solo lectura (url, clave); su caché del
+    catálogo (`_infoplazas_cache`) la toca únicamente la tarea del catálogo, que es una sola.
+    """
+    if not tareas:
+        return []
+    with ThreadPoolExecutor(max_workers=min(MAX_HILOS_DESCARGA, len(tareas)), thread_name_prefix="metas2027") as pool:
+        futuros = [pool.submit(tarea) for tarea in tareas]
+        resultados: List[Tuple[Any, Optional[str]]] = []
+        try:
+            for futuro in futuros:
+                resultado = futuro.result()
+                resultados.append(resultado)
+                if resultado[1]:
+                    break
+        finally:
+            for futuro in futuros:
+                futuro.cancel()
+    return resultados
+
+
 def cargar_nacional(hoy: date, manager=None) -> Tuple[Optional[DatosNacionales], Optional[str]]:
     """Catálogo + registros de todas las Infoplazas de septiembre 2026 al mes de `hoy`.
 
-    Bloqueante (pensado para correr en `CargaNacionalThread`). Devuelve (None, error) si el catálogo o
-    cualquier descarga falla o llega incompleta.
+    Bloqueante (pensado para correr en `CargaNacionalThread`). El catálogo y cada tabla × período se
+    descargan a la vez (S14); el resultado es el mismo que descargándolos uno tras otro. Devuelve
+    (None, error) si el catálogo o cualquier descarga falla o llega incompleta (el primer error en el orden
+    catálogo, tabla, período); nunca datos parciales.
     """
     manager = _manager(manager)
-    catalogo, err = catalogo_infoplazas(manager)
-    if err:
-        return None, err
     periodos = periodos_hasta(hoy)
-    por_clave: Dict[str, List[Dict[str, Any]]] = {}
-    for clave in CLAVES:
-        filas, err = manager.get_registros_metas2027(clave, periodos)
+    tareas = [lambda: catalogo_infoplazas(manager)]
+    tareas += [lambda c=clave, p=periodo: manager.get_registros_metas2027(c, [p])
+               for clave in CLAVES for periodo in periodos]
+    resultados = _descargar_en_paralelo(tareas)
+    for _, err in resultados:
         if err:
             return None, err
-        por_clave[clave] = filas
+    catalogo = resultados[0][0]
+    por_clave: Dict[str, List[Dict[str, Any]]] = {clave: [] for clave in CLAVES}
+    siguientes = iter(resultados[1:])
+    for clave in CLAVES:
+        for _ in periodos:
+            por_clave[clave].extend(next(siguientes)[0])
     return DatosNacionales(catalogo, agrupar_por_infoplaza(por_clave), periodos), None
 
 
@@ -149,17 +183,21 @@ def cargar_infoplaza(numero: int, hoy: date, locales: Optional[Mapping[Periodo, 
     """
     manager = _manager(manager)
     locales = locales or {}
+    remotos = [(clave, periodo) for periodo in periodos_hasta(hoy) if periodo not in locales for clave in CLAVES]
+    resultados = _descargar_en_paralelo(
+        [lambda c=clave, p=periodo: manager.get_registros_metas2027(c, [p], infoplaza_numero=numero)
+         for clave, periodo in remotos])
+    for _, err in resultados:
+        if err:
+            return None, err
+    descargados = dict(zip(remotos, (filas for filas, _ in resultados)))
     resultado: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CLAVES}
-    for periodo in periodos_hasta(hoy):
-        if periodo in locales:
-            for clave in CLAVES:
-                resultado[clave].extend(locales[periodo].get(clave) or [])
-            continue
+    for periodo in periodos_hasta(hoy):          # mismo orden que la versión secuencial: por período, cada tabla en el suyo
         for clave in CLAVES:
-            filas, err = manager.get_registros_metas2027(clave, [periodo], infoplaza_numero=numero)
-            if err:
-                return None, err
-            resultado[clave].extend(filas)
+            if periodo in locales:
+                resultado[clave].extend(locales[periodo].get(clave) or [])
+            else:
+                resultado[clave].extend(descargados[(clave, periodo)])
     return resultado, None
 
 

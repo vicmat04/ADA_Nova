@@ -554,10 +554,14 @@ class RefrescoSinDuplicadosTest(Metas2027ShellBase):
         w.actualizar_modo_facilitador(True)
         self.assertEqual(len(self.nacional.instancias), 1)
 
-    def test_cambiar_de_rol_con_la_pagina_oculta_no_carga_nada(self):
+    def test_cambiar_de_rol_con_la_pagina_oculta_solo_precarga_lo_nacional(self):
+        """T7b: con el Modo Guerrero recién activo se precarga lo nacional (una vez); nada más se descarga."""
         w = self.crear()
         w.actualizar_modo_facilitador(True)
-        self.assertEqual(self.nacional.instancias, [])
+        self.assertEqual(len(self.nacional.instancias), 1)
+        self.assertEqual(self.infoplaza.instancias, [])
+        w.actualizar_modo_facilitador(False)
+        self.assertEqual(len(self.nacional.instancias), 1)
         self.assertEqual(self.infoplaza.instancias, [])
 
     def test_resultado_tardio_de_otra_infoplaza_no_pisa_la_vista_actual(self):
