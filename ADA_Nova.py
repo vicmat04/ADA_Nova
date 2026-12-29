@@ -1420,7 +1420,7 @@ class Sidebar(QWidget):
         self.btn_estadisticas.setVisible(False) # Solo visible en modo facilitador
 
         # Metas 2027 (Etapa 2): visible para todos los roles; id 6 = índice de su página en pages_widget
-        self.btn_metas_2027 = self.create_nav_button("Metas 2027", QStyle.SP_FileDialogListView, 6)
+        self.btn_metas_2027 = self.create_nav_button("Metas 2027", QStyle.SP_DialogApplyButton, 6)
 
         layout.addWidget(self.btn_visitas)
         layout.addWidget(self.btn_facebook)

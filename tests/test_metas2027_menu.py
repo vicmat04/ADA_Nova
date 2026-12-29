@@ -85,6 +85,17 @@ class EntradaDeMenuTest(unittest.TestCase):
     def test_boton_nuevo_id_6_texto_metas_2027(self):
         self.assertEqual(_botones_del_menu()["btn_metas_2027"], ("Metas 2027", 6))
 
+    def test_icono_del_boton_distinto_al_de_metas_mensuales(self):
+        """T4 A1: «Metas 2027» no repite el icono estándar de «Metas Mensuales»."""
+        iconos = {}
+        for nodo in ast.walk(_metodo("Sidebar", "init_ui")):
+            if (isinstance(nodo, ast.Assign) and isinstance(nodo.value, ast.Call)
+                    and _attr(nodo.value.func) == "create_nav_button"):
+                iconos[_attr(nodo.targets[0])] = nodo.value.args[1].attr
+        self.assertNotEqual(iconos["btn_metas_2027"], iconos["btn_metas"])
+        self.assertEqual(iconos["btn_metas"], "SP_FileDialogListView")
+        self.assertEqual(iconos["btn_metas_2027"], "SP_DialogApplyButton")
+
     def test_boton_nuevo_en_layout_despues_del_informe_y_visible_para_todos(self):
         orden = _orden_en_layout()
         self.assertEqual(orden.count("btn_metas_2027"), 1)
@@ -186,10 +197,9 @@ class Metas2027WidgetTest(unittest.TestCase):
     def _textos(widget):
         return [lbl.text() for lbl in widget.findChildren(QLabel)]
 
-    def test_titulo_y_linea_en_construccion(self):
-        textos = self._textos(self._crear())
-        self.assertIn("Metas 2027", textos)
-        self.assertTrue(any("en construcción" in t.lower() for t in textos), textos)
+    def test_titulo_de_la_pagina(self):
+        # El contenido de las pestañas lo cubre tests/test_metas2027_module.py (T5).
+        self.assertIn("Metas 2027", self._textos(self._crear()))
 
     def test_rol_inicial_sale_de_la_ventana_principal(self):
         self.assertFalse(self._crear().modo_guerrero_activo)
