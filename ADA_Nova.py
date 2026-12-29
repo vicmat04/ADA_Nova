@@ -1419,11 +1419,15 @@ class Sidebar(QWidget):
         self.btn_estadisticas = self.create_nav_button("Estadísticas", QStyle.SP_FileDialogDetailedView, 5)
         self.btn_estadisticas.setVisible(False) # Solo visible en modo facilitador
 
+        # Metas 2027 (Etapa 2): visible para todos los roles; id 6 = índice de su página en pages_widget
+        self.btn_metas_2027 = self.create_nav_button("Metas 2027", QStyle.SP_FileDialogListView, 6)
+
         layout.addWidget(self.btn_visitas)
         layout.addWidget(self.btn_facebook)
         layout.addWidget(self.btn_metas)
         layout.addWidget(self.btn_cuadro_metas)
         layout.addWidget(self.btn_informe_cuatrimestral)
+        layout.addWidget(self.btn_metas_2027)
         layout.addWidget(self.btn_estadisticas)
         
         # Ocultamos Cuadro de Metas por defecto
@@ -2308,6 +2312,8 @@ class InfoplazaAnalyzer(QMainWindow):
             self.tab_cuadro_metas.update_theme(self.is_dark_mode)
         if hasattr(self, 'tab_informe_cuatrimestral') and self.tab_informe_cuatrimestral:
             self.tab_informe_cuatrimestral.update_theme(self.is_dark_mode)
+        if hasattr(self, 'tab_metas_2027') and hasattr(self.tab_metas_2027, 'update_theme'):
+            self.tab_metas_2027.update_theme(self.is_dark_mode)
             
         # [FIX] Forzar actualización de estilo en el contenedor principal
         self.content_container.style().unpolish(self.content_container)
@@ -2644,6 +2650,17 @@ class InfoplazaAnalyzer(QMainWindow):
         # --- Pestaña 6: Estadísticas Cuatrimestrales ---
         self.tab_estadisticas = EstadisticasCuatrimestralesWidget(main_window=self, is_dark_mode=getattr(self, 'is_dark_mode', False))
         self.pages_widget.addWidget(self.tab_estadisticas)
+
+        # --- Pestaña 7: Metas 2027 (Etapa 2; índice 6 = id del botón del menú) ---
+        # Import perezoso: si el módulo falla, la app arranca igual con una página de aviso.
+        try:
+            from metas2027_module import Metas2027Widget
+            self.tab_metas_2027 = Metas2027Widget(main_app=self)
+        except Exception as e:
+            print(f"[Metas 2027] No se pudo cargar la página: {e}")
+            self.tab_metas_2027 = QLabel("Metas 2027 no está disponible en este momento.")
+            self.tab_metas_2027.setAlignment(Qt.AlignCenter)
+        self.pages_widget.addWidget(self.tab_metas_2027)
 
         # --- Footer Global ---
         content_layout.addLayout(self._crear_footer())
@@ -3317,6 +3334,10 @@ class InfoplazaAnalyzer(QMainWindow):
         # Notificar al Informe Cuatrimestral (Gestión de Catálogo para Facilitadores)
         if hasattr(self, 'tab_informe_cuatrimestral') and hasattr(self.tab_informe_cuatrimestral, 'actualizar_modo_facilitador'):
             self.tab_informe_cuatrimestral.actualizar_modo_facilitador(self.modo_guerrero_activo)
+
+        # Notificar a Metas 2027 (rol: Dinamizador / Modo Guerrero)
+        if hasattr(self, 'tab_metas_2027') and hasattr(self.tab_metas_2027, 'actualizar_modo_facilitador'):
+            self.tab_metas_2027.actualizar_modo_facilitador(self.modo_guerrero_activo)
 
         # La pestaña de Infoplazas ahora está en Informe Cuatrimestral
         if hasattr(self, 'btn_exportar_pdf'):
