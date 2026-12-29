@@ -345,11 +345,12 @@ class EstadosDeCargaTest(Metas2027ShellBase):
             self.infoplaza.instancias[0].entregar(REMOTO, "")
         self.assertIs(w.pagina("mes").cuerpo(), cuerpo)
 
-    def test_marcador_visible_mientras_t6_t10_no_llenan_la_vista(self):
+    def test_marcador_visible_mientras_t7_t10_no_llenan_la_vista(self):
         w = self.crear()
         w.refrescar()
         self.infoplaza.instancias[0].entregar(REMOTO, "")
-        textos = [lbl.text() for lbl in w.pagina("mes").findChildren(QLabel)]
+        w.seleccionar_pestana("acu")     # «Mi cumplimiento» ya lo llena T6
+        textos = [lbl.text() for lbl in w.pagina("acu").findChildren(QLabel)]
         self.assertTrue(any("en construcción" in t.lower() for t in textos), textos)
 
     def test_historico_y_reglas_son_marcadores_sin_carga(self):

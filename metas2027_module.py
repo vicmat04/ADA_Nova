@@ -13,14 +13,16 @@ Qué hace este módulo
   Supabase. La UI nunca espera: cada pestaña muestra cargando / vacío / error (con «Reintentar») o su vista.
 * Solo lee. Nada de este módulo escribe en la nube.
 
-Cómo se enchufan T6-T10
------------------------
+Cómo se enchufan las vistas (T6-T10)
+------------------------------------
 Cada pestaña tiene un método `_render_*` que recibe un `ContextoVista` y devuelve el `QWidget` que será el
 cuerpo de la pestaña (el cascarón lo coloca, reemplaza el anterior y vuelve a llamarlo al cambiar mes,
-Infoplaza, datos o tema). Hoy devuelven un marcador «en construcción»:
+Infoplaza, datos o tema). Las de T7-T10 aún devuelven un marcador «en construcción»; T6 ya está hecha:
 
     _render_mi_cumplimiento(ctx)      T6 (rol Dinamizador)      ctx.registros = registros de la Infoplaza
     _render_detalle_infoplaza(ctx)    T6 (rol Guerrero)         ídem, de la Infoplaza elegida
+                                      Ambas devuelven `VistaCumplimiento` (S7/S8/S9): solo calcula con la API
+                                      de `metas2027_evaluacion` sobre `ctx.registros`; no accede a datos.
     _render_vista_nacional(ctx)       T7                        ctx.nacional = DatosNacionales
     _render_acumulado(ctx)            T8                        ídem
     _render_historico(ctx)            T9 (carga con `cargar_historico`, no la hace el cascarón)
@@ -41,11 +43,11 @@ from pathlib import Path
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QObject, QPoint, Qt, QThread, pyqtSignal, pyqtSlot
+from PyQt5.QtCore import QObject, QPoint, QSize, Qt, QThread, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (
-    QComboBox, QCompleter, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
-    QStackedLayout, QTabWidget, QVBoxLayout, QWidget)
+    QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
+    QSizePolicy, QStackedLayout, QTabWidget, QVBoxLayout, QWidget)
 
 import metas2027_evaluacion as evaluacion
 import metas2027_reglas as reglas
@@ -109,11 +111,18 @@ def paleta(oscuro: bool) -> Dict[str, str]:
         return dict(fondo_tarjeta="#1e293b", borde="#334155", texto="#f8fafc", mute="#94a3b8", cian="#38bdf8",
                     campo="#0f172a", borde_campo="#475569", pestana="#0f172a", pestana_hover="#1b2a45",
                     aviso="#fbbf24", aviso_fondo="#2e2714", aviso_borde="#6b5520", error="#f87171",
-                    error_fondo="#3a1d1d", ok="#34d399", seleccion="#123a55", boton="#0f9d6e", boton_texto="#ffffff")
+                    error_fondo="#3a1d1d", ok="#34d399", seleccion="#123a55", boton="#0f9d6e", boton_texto="#ffffff",
+                    interior="#162033", pista="#334155", chip="#334155", fila="#27364d")
     return dict(fondo_tarjeta="#ffffff", borde="#cbd5e1", texto="#0f172a", mute="#475569", cian="#0284c7",
                 campo="#ffffff", borde_campo="#94a3b8", pestana="#f1f5f9", pestana_hover="#e2e8f0",
                 aviso="#b45309", aviso_fondo="#fef3c7", aviso_borde="#fcd34d", error="#b91c1c",
-                error_fondo="#fee2e2", ok="#059669", seleccion="#bae6fd", boton="#059669", boton_texto="#ffffff")
+                error_fondo="#fee2e2", ok="#059669", seleccion="#bae6fd", boton="#059669", boton_texto="#ffffff",
+                interior="#f8fafc", pista="#e2e8f0", chip="#e2e8f0", fila="#e2e8f0")
+
+
+# Colores de las bandas de T1 (verde ≥ 58.5, ámbar ≥ 39.0, rojo debajo; D1). Los del mockup (--ok, --warn, --bad),
+# iguales en ambos temas: se leen bien sobre fondo claro y oscuro.
+COLORES_BANDA = {"verde": "#10b981", "ambar": "#f59e0b", "rojo": "#ef4444"}
 
 
 def hoja_de_estilo(p: Dict[str, str]) -> str:
@@ -147,6 +156,60 @@ def hoja_de_estilo(p: Dict[str, str]) -> str:
     QLabel#M27MarcadorTitulo {{ color: {p['texto']}; font-size: 17px; font-weight: bold; background: transparent; }}
     QLabel#M27MarcadorTexto {{ color: {p['mute']}; font-size: 14px; background: transparent; }}
     QLabel#M27MarcadorDatos {{ color: {p['cian']}; font-size: 14px; font-weight: 600; background: transparent; }}
+    {hoja_de_estilo_cumplimiento(p)}
+    """
+
+
+def hoja_de_estilo_cumplimiento(p: Dict[str, str]) -> str:
+    """Reglas de «Mi cumplimiento» / «Detalle por Infoplaza» (T6): tarjetas compactas, letra de 13-15 px."""
+    return f"""
+    QScrollArea#M27Scroll {{ background: transparent; border: none; }}
+    QWidget#M27ScrollInterior {{ background: transparent; }}
+    QScrollArea#M27Scroll QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+    QScrollArea#M27Scroll QScrollBar::handle:vertical {{ background: {p['borde_campo']}; border-radius: 4px; min-height: 30px; }}
+    QScrollArea#M27Scroll QScrollBar::add-line:vertical, QScrollArea#M27Scroll QScrollBar::sub-line:vertical {{ height: 0; }}
+    QScrollArea#M27Scroll QScrollBar::add-page:vertical, QScrollArea#M27Scroll QScrollBar::sub-page:vertical {{ background: transparent; }}
+    QFrame#M27Tarjeta {{ background: {p['interior']}; border: 1px solid {p['borde']}; border-radius: 12px; }}
+    QFrame#M27Tarjeta QLabel, QFrame#M27Compromiso QLabel, QFrame#M27Mini QLabel, QFrame#M27Columna QLabel
+        {{ background: transparent; }}
+    QFrame#M27Compromiso {{ background: {p['fondo_tarjeta']}; border: 1px solid {p['borde']}; border-radius: 12px; }}
+    QFrame#M27Compromiso:hover {{ border-color: {p['cian']}; }}
+    QFrame#M27Compromiso[sel="true"] {{ background: {p['seleccion']}; border: 2px solid {p['cian']}; }}
+    QFrame#M27Mini {{ background: {p['fondo_tarjeta']}; border: none; border-radius: 8px; }}
+    QFrame#M27Columna {{ background: transparent; border: 1px solid transparent; border-radius: 8px; }}
+    QFrame#M27Columna:hover {{ border-color: {p['borde']}; }}
+    QFrame#M27Columna[sel="true"] {{ background: {p['seleccion']}; border-color: {p['cian']}; }}
+    QFrame#M27Linea {{ background: {p['fila']}; border: none; max-height: 1px; min-height: 1px; }}
+    QLabel#M27Total {{ font-size: 36px; font-weight: bold; }}
+    QLabel#M27TotalMes {{ color: {p['mute']}; font-size: 14px; font-weight: 600; }}
+    QLabel#M27Escala {{ color: {p['mute']}; font-size: 11px; }}
+    QLabel#M27MiniTitulo {{ color: {p['mute']}; font-size: 12px; }}
+    QLabel#M27MiniValor {{ color: {p['texto']}; font-size: 15px; font-weight: bold; }}
+    QLabel#M27CompNombre {{ color: {p['mute']}; font-size: 13px; font-weight: 600; }}
+    QLabel#M27CompPuntos {{ color: {p['texto']}; font-size: 19px; font-weight: bold; }}
+    QLabel#M27CompPct {{ color: {p['texto']}; font-size: 13px; }}
+    QLabel#M27CompEstado {{ color: {p['mute']}; font-size: 13px; }}
+    QLabel#M27CompEstado[meta="true"] {{ color: {p['ok']}; font-weight: 600; }}
+    QLabel#M27Chip {{ color: {p['texto']}; background: {p['chip']}; border-radius: 8px; padding: 1px 7px;
+        font-size: 12px; font-weight: bold; }}
+    QLabel#M27ChipPendiente {{ color: {p['aviso']}; background: {p['aviso_fondo']}; border: 1px solid {p['aviso_borde']};
+        border-radius: 8px; padding: 2px 9px; font-size: 13px; font-weight: 600; }}
+    QLabel#M27ChipPromedio {{ color: {p['cian']}; background: {p['seleccion']}; border-radius: 10px; padding: 3px 12px;
+        font-size: 14px; font-weight: 600; }}
+    QLabel#M27AvisoSinMes {{ color: {p['aviso']}; background: {p['aviso_fondo']}; border: 1px solid {p['aviso_borde']};
+        border-radius: 8px; padding: 5px 12px; font-size: 14px; font-weight: 600; }}
+    QLabel#M27TarjetaTitulo {{ color: {p['texto']}; font-size: 16px; font-weight: bold; }}
+    QLabel#M27TarjetaNota {{ color: {p['mute']}; font-size: 13px; }}
+    QLabel#M27Encabezado {{ color: {p['mute']}; font-size: 13px; font-weight: bold; }}
+    QLabel#M27Celda {{ color: {p['texto']}; font-size: 14px; }}
+    QLabel#M27CeldaPuntos {{ color: {p['texto']}; font-size: 15px; font-weight: bold; }}
+    QLabel#M27Vacio {{ color: {p['mute']}; font-size: 15px; }}
+    QLabel#M27ColumnaValor {{ color: {p['texto']}; font-size: 12px; font-weight: 600; }}
+    QLabel#M27ColumnaEtiqueta {{ color: {p['mute']}; font-size: 12px; }}
+    QFrame#M27Columna[sel="true"] QLabel#M27ColumnaEtiqueta {{ color: {p['cian']}; font-weight: bold; }}
+    QPushButton#M27Enlace {{ color: {p['cian']}; background: transparent; border: none; font-size: 14px;
+        font-weight: bold; padding: 2px 6px; }}
+    QPushButton#M27Enlace:hover {{ text-decoration: underline; }}
     """
 
 
@@ -319,6 +382,496 @@ class _PaginaPestana(QWidget):
 
 
 # ---------------------------------------------------------------------------
+# «Mi cumplimiento» / «Detalle por Infoplaza» (T6, S7-S9)
+# ---------------------------------------------------------------------------
+ESCALA_BARRA = 110                       # la barra va de 0 a 110 %
+ALTO_COLUMNA = 92                        # px de la zona de barras de la tira mes a mes
+ANCHO_BARRA_MES = 84                     # px máximos de cada barra de la tira
+COMPROMISOS_ACTIVOS = tuple(evaluacion.CLAVES_COMPROMISO)
+COMPROMISOS_TARJETAS = COMPROMISOS_ACTIVOS + tuple(p.clave for p in evaluacion.PENDIENTES)
+_ENCABEZADO_QUIEN = {"capacitaciones": "Imparte", "virtuales": "Participante", "actividades": "Responsable"}
+_ETIQUETA_QUIEN = {"capacitaciones": "imparte", "virtuales": "participante", "actividades": "responsable"}
+_TEMA_ENCABEZADO = {"capacitaciones": "Tema", "virtuales": "Curso / certificado", "actividades": "Tema"}
+
+
+def decimas_texto(decimas: int) -> str:
+    """Un % en décimas con un decimal siempre («175» → «17.5»; D13)."""
+    return f"{decimas // 10}.{decimas % 10}"
+
+
+def _horas_texto(horas: Any) -> str:
+    try:
+        valor = float(horas)
+    except (TypeError, ValueError):
+        return "—"
+    return str(int(valor)) if valor == int(valor) else f"{valor:g}"
+
+
+def _etiqueta(texto: str, nombre: str, alineacion=Qt.AlignLeft | Qt.AlignVCenter, ajustar: bool = False) -> QLabel:
+    lbl = QLabel(texto)
+    lbl.setObjectName(nombre)
+    lbl.setAlignment(alineacion)
+    lbl.setWordWrap(ajustar)
+    return lbl
+
+
+def _tarjeta() -> Tuple[QFrame, QVBoxLayout]:
+    marco = QFrame()
+    marco.setObjectName("M27Tarjeta")
+    caja = QVBoxLayout(marco)
+    caja.setContentsMargins(16, 12, 16, 14)
+    caja.setSpacing(8)
+    return marco, caja
+
+
+class _Clicable(QFrame):
+    """Marco que avisa con `clicked` al pulsar con el botón izquierdo."""
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.seleccionada = False
+
+    def mousePressEvent(self, evento):
+        if evento.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(evento)
+
+    def marcar(self, activo: bool):
+        self.seleccionada = bool(activo)
+        self.setProperty("sel", "true" if activo else "false")
+
+
+class BarraProgreso(QWidget):
+    """Barra horizontal de 0 a 1 (puntos / meta de un compromiso)."""
+
+    def __init__(self, fraccion: float, color: str, pista: str, parent=None):
+        super().__init__(parent)
+        self.fraccion, self.color, self.pista = fraccion, color, pista
+        self.setFixedHeight(8)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, _evento):
+        pintor = QPainter(self)
+        pintor.setRenderHint(QPainter.Antialiasing)
+        pintor.setPen(Qt.NoPen)
+        pintor.setBrush(QColor(self.pista))
+        pintor.drawRoundedRect(0, 0, self.width(), self.height(), 4, 4)
+        if self.fraccion > 0:
+            pintor.setBrush(QColor(self.color))
+            pintor.drawRoundedRect(0, 0, max(self.height(), round(self.width() * self.fraccion)), self.height(), 4, 4)
+        pintor.end()
+
+
+class BarraMeta(QWidget):
+    """Barra del total del mes, de 0 a 110 %, con una marca en el máximo alcanzable (65 %, D1)."""
+
+    def __init__(self, total: float, banda: str, color: str, pista: str, color_marca: str, parent=None):
+        super().__init__(parent)
+        self.escala = ESCALA_BARRA
+        self.fraccion = total / ESCALA_BARRA
+        self.marca = evaluacion.MAXIMO / ESCALA_BARRA
+        self.banda, self.color, self.pista, self.color_marca = banda, color, pista, color_marca
+        self.setFixedHeight(18)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, _evento):
+        pintor = QPainter(self)
+        pintor.setRenderHint(QPainter.Antialiasing)
+        pintor.setPen(Qt.NoPen)
+        alto, ancho = 10, self.width()
+        y = (self.height() - alto) // 2
+        pintor.setBrush(QColor(self.pista))
+        pintor.drawRoundedRect(0, y, ancho, alto, 5, 5)
+        if self.fraccion > 0:
+            pintor.setBrush(QColor(self.color))
+            pintor.drawRoundedRect(0, y, max(alto, round(ancho * self.fraccion)), alto, 5, 5)
+        pintor.setBrush(QColor(self.color_marca))
+        pintor.drawRect(round(ancho * self.marca) - 1, 0, 2, self.height())
+        pintor.end()
+
+
+class EscalaMeta(QWidget):
+    """La barra del total con su escala debajo: «0 %», «máximo posible 65 %» (bajo la marca) y «110»."""
+
+    def __init__(self, barra: BarraMeta, parent=None):
+        super().__init__(parent)
+        self.barra = barra
+        barra.setParent(self)
+        self.lbl_escala = [_etiqueta("0 %", "M27Escala"),
+                           _etiqueta(f"máximo posible {int(evaluacion.MAXIMO)} %", "M27Escala"),
+                           _etiqueta(str(ESCALA_BARRA), "M27Escala")]
+        for lbl in self.lbl_escala:
+            lbl.setParent(self)
+        self.setFixedHeight(40)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        ancho = self.width()
+        self.barra.setGeometry(0, 0, ancho, self.barra.height())
+        cero, marca, tope = self.lbl_escala
+        for lbl in self.lbl_escala:
+            lbl.adjustSize()
+        y = self.barra.height() + 3
+        cero.move(0, y)
+        tope.move(max(0, ancho - tope.width()), y)
+        centro = round(ancho * self.barra.marca)
+        x = min(max(centro - marca.width() // 2, cero.width() + 6), max(0, tope.x() - marca.width() - 6))
+        marca.move(x, y)
+
+
+class _BarraVertical(QWidget):
+    """Barra de una columna de la tira mes a mes."""
+
+    def __init__(self, alto: int, color: str, parent=None):
+        super().__init__(parent)
+        self.color = color
+        self.setFixedHeight(alto)
+        self.setMaximumWidth(ANCHO_BARRA_MES)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def sizeHint(self):
+        return QSize(ANCHO_BARRA_MES, self.height())
+
+    def paintEvent(self, _evento):
+        pintor = QPainter(self)
+        pintor.setRenderHint(QPainter.Antialiasing)
+        pintor.setPen(Qt.NoPen)
+        pintor.setBrush(QColor(self.color))
+        pintor.drawRoundedRect(0, 0, self.width(), self.height() + 6, 4, 4)   # solo se ven las esquinas de arriba
+        pintor.end()
+
+
+class TarjetaCompromiso(_Clicable):
+    """Tarjeta de un compromiso: puntos / meta, progreso, % de su valor y lo que falta; o «Pendiente de definir»."""
+
+    def __init__(self, clave: str, nombre: str, comp: Optional[Any], paleta_: Dict[str, str], parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Compromiso")
+        self.clave = clave
+        self.lbl_puntos = self.lbl_pct = self.barra = self.lbl_estado = self.lbl_pendiente = None
+        caja = QVBoxLayout(self)
+        caja.setContentsMargins(12, 10, 12, 10)
+        caja.setSpacing(4)
+        self.lbl_nombre = _etiqueta(nombre, "M27CompNombre", ajustar=True)
+        caja.addWidget(self.lbl_nombre)
+        if comp is None:
+            self.lbl_pendiente = _etiqueta(evaluacion.TEXTO_PENDIENTE, "M27ChipPendiente")
+            caja.addWidget(self.lbl_pendiente, 0, Qt.AlignLeft)
+            caja.addStretch(1)
+        else:
+            self.lbl_nombre.setMinimumHeight(34)
+            self.lbl_puntos = _etiqueta(f"{comp.puntos} / {comp.meta} pts", "M27CompPuntos")
+            self.barra = BarraProgreso(comp.progreso, COLORES_BANDA["verde"] if comp.estado != "falta" else paleta_["cian"],
+                                       paleta_["pista"])
+            self.lbl_pct = _etiqueta(f"{decimas_texto(comp.decimas)} % de {comp.valor} %", "M27CompPct")
+            self.lbl_estado = _etiqueta(comp.texto_estado, "M27CompEstado", ajustar=True)
+            self.lbl_estado.setProperty("meta", "true" if comp.estado != "falta" else "false")
+            caja.addWidget(self.lbl_puntos)
+            caja.addWidget(self.barra)
+            caja.addWidget(self.lbl_pct)
+            caja.addWidget(self.lbl_estado)
+            caja.addStretch(1)
+        self.marcar(False)
+
+
+class ColumnaMes(_Clicable):
+    """Una columna de la tira mes a mes: % arriba, barra de altura total/110 y «Sep 26» debajo."""
+
+    def __init__(self, ev: Any, paleta_: Dict[str, str], parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Columna")
+        self.clave = (ev.anio, ev.mes)
+        con_datos = not ev.sin_registros
+        self.banda = ev.banda if con_datos else None
+        self.color = COLORES_BANDA[self.banda] if con_datos else paleta_["pista"]
+        self.fraccion = max(0.03, ev.total / ESCALA_BARRA) if con_datos else 0.03
+        caja = QVBoxLayout(self)
+        caja.setContentsMargins(2, 4, 2, 4)
+        caja.setSpacing(2)
+        caja.addStretch(1)
+        self.lbl_valor = _etiqueta(f"{decimas_texto(ev.total_decimas)}%" if con_datos else "—", "M27ColumnaValor",
+                                   Qt.AlignHCenter | Qt.AlignBottom)
+        self.barra = _BarraVertical(max(3, round(self.fraccion * ALTO_COLUMNA)), self.color)
+        self.lbl_etiqueta = _etiqueta(evaluacion.etiqueta_corta(ev.anio, ev.mes), "M27ColumnaEtiqueta", Qt.AlignHCenter)
+        caja.addWidget(self.lbl_valor)
+        caja.addWidget(self.barra, 0, Qt.AlignHCenter)
+        caja.addWidget(self.lbl_etiqueta)
+        self.setFixedHeight(ALTO_COLUMNA + 52)
+        self.marcar(False)
+
+
+class VistaCumplimiento(QScrollArea):
+    """Cuerpo de «Mi cumplimiento» (Dinamizador) y «Detalle por Infoplaza» (Guerrero): el mismo contenido (S7-S9).
+
+    Solo calcula con la API de `metas2027_evaluacion` sobre `ctx.registros`; no accede a datos ni a la nube.
+    Las acciones salen por callbacks: elegir mes (clic en la tira), elegir compromiso (clic en una tarjeta) e
+    ir al Informe.
+    """
+
+    def __init__(self, ctx: "ContextoVista", compromiso: str = "capacitaciones", al_elegir_mes=None,
+                 al_elegir_compromiso=None, al_ir_al_informe=None, puede_ir_al_informe: bool = True, parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Scroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.oscuro = ctx.oscuro
+        self.paleta = ctx.paleta
+        self.compromiso = compromiso if compromiso in COMPROMISOS_TARJETAS else COMPROMISOS_ACTIVOS[0]
+        self._cb_mes = al_elegir_mes or (lambda anio, mes: None)
+        self._cb_compromiso = al_elegir_compromiso or (lambda clave: None)
+        self._cb_informe = al_ir_al_informe or (lambda clave: None)
+        self._puede_ir_al_informe = puede_ir_al_informe
+        # Atributos que las pruebas y las capturas leen
+        self.ev = None
+        self.lbl_total = self.lbl_mes = self.barra = self.lbl_vacio = self.lbl_sin_mes = None
+        self.lbl_escala: List[QLabel] = []
+        self.celdas_resumen: List[Tuple[QLabel, QLabel]] = []
+        self.tarjetas: Dict[str, TarjetaCompromiso] = {}
+        self.lbl_detalle_titulo = self.lbl_pendiente_detalle = self.lbl_vacio_detalle = None
+        self.encabezados_detalle: List[QLabel] = []
+        self.filas_detalle: List[List[QWidget]] = []
+        self.lbl_total_detalle = self.lbl_total_puntos = self.btn_informe = None
+        self.columnas_mes: List[ColumnaMes] = []
+        self.lbl_tira_titulo = self.lbl_promedio = None
+
+        registros = ctx.registros or {}
+        self.tira = evaluacion.tira_mensual(registros, ctx.hoy)
+        self.acumulado = evaluacion.acumulado(self.tira)
+        if ctx.mes:
+            self.ev = evaluacion.evaluar_mes(registros, ctx.mes[0], ctx.mes[1], ctx.hoy)
+
+        interior = QWidget()
+        interior.setObjectName("M27ScrollInterior")
+        self._raiz = QVBoxLayout(interior)
+        self._raiz.setContentsMargins(14, 14, 14, 14)
+        self._raiz.setSpacing(12)
+        if self.ev is None or self.ev.sin_registros:
+            self._construir_vacio(ctx)
+        else:
+            self._construir_fila_superior(ctx)
+            self._raiz.addWidget(self._construir_detalle(ctx, registros))
+        self._raiz.addWidget(self._construir_tira(ctx))
+        self._raiz.addStretch(1)
+        self.setWidget(interior)
+        self.viewport().setAutoFillBackground(False)
+
+    # ----- estado vacío (S7) -----
+    def _construir_vacio(self, ctx):
+        marco, caja = _tarjeta()
+        mes = evaluacion.nombre_mes_anio(*ctx.mes) if ctx.mes else ""
+        self.lbl_vacio = _etiqueta(f"{mes} aún no tiene registros. Cada mes comienza desde cero puntos.", "M27Vacio",
+                                   ajustar=True)
+        caja.addWidget(self.lbl_vacio)
+        aviso = evaluacion.aviso_sin_mes(self.ev.sin_mes) if self.ev is not None else None
+        if aviso:
+            self.lbl_sin_mes = _etiqueta(aviso, "M27AvisoSinMes")
+            caja.addWidget(self.lbl_sin_mes, 0, Qt.AlignLeft)
+        self._raiz.addWidget(marco)
+
+    # ----- fila superior: total del mes + tarjetas de compromisos (S7 bloque 2) -----
+    def _construir_fila_superior(self, ctx):
+        fila = QHBoxLayout()
+        fila.setSpacing(12)
+        fila.addWidget(self._construir_total(ctx), 0)
+        fila.addWidget(self._construir_tarjetas(ctx), 1)
+        self._raiz.addLayout(fila)
+
+    def _construir_total(self, ctx) -> QWidget:
+        ev, p = self.ev, ctx.paleta
+        marco, caja = _tarjeta()
+        marco.setFixedWidth(360)
+        caja.setSpacing(10)
+        encabezado = QHBoxLayout()
+        encabezado.setSpacing(10)
+        self.lbl_total = _etiqueta(f"{decimas_texto(ev.total_decimas)} %", "M27Total", Qt.AlignLeft | Qt.AlignBottom)
+        self.lbl_total.setProperty("banda", ev.banda)
+        self.lbl_total.setStyleSheet(f"color: {COLORES_BANDA[ev.banda]};")
+        self.lbl_mes = _etiqueta(evaluacion.nombre_mes_anio(ev.anio, ev.mes), "M27TotalMes", Qt.AlignLeft | Qt.AlignBottom)
+        encabezado.addWidget(self.lbl_total)
+        encabezado.addWidget(self.lbl_mes)
+        encabezado.addStretch(1)
+        caja.addLayout(encabezado)
+
+        self.barra = BarraMeta(ev.total, ev.banda, COLORES_BANDA[ev.banda], p["pista"], p["texto"])
+        self.barra.setToolTip(f"Total {decimas_texto(ev.total_decimas)} % · máximo posible {int(evaluacion.MAXIMO)} % "
+                              f"· escala de 0 a {ESCALA_BARRA} %")
+        escala = EscalaMeta(self.barra)
+        self.lbl_escala = escala.lbl_escala
+        caja.addWidget(escala)
+
+        cuadricula = QGridLayout()
+        cuadricula.setSpacing(6)
+        celdas = [(c.nombre, f"{decimas_texto(c.decimas)} / {c.valor} %") for c in ev.compromisos]
+        n, maximo = self.acumulado.n_meses, self.acumulado.meses_maximo
+        celdas.append((f"Al máximo posible ({int(evaluacion.MAXIMO)} %)", f"{maximo} de {n} {'mes' if n == 1 else 'meses'}"))
+        for i, (titulo, valor) in enumerate(celdas):
+            celda = QFrame()
+            celda.setObjectName("M27Mini")
+            interno = QVBoxLayout(celda)
+            interno.setContentsMargins(4, 6, 4, 7)
+            interno.setSpacing(1)
+            lbl_t = _etiqueta(titulo, "M27MiniTitulo", Qt.AlignCenter, ajustar=True)
+            lbl_v = _etiqueta(valor, "M27MiniValor", Qt.AlignCenter)
+            interno.addWidget(lbl_t)
+            interno.addWidget(lbl_v)
+            cuadricula.addWidget(celda, i // 2, i % 2)
+            self.celdas_resumen.append((lbl_t, lbl_v))
+        cuadricula.setColumnStretch(0, 1)
+        cuadricula.setColumnStretch(1, 1)
+        caja.addLayout(cuadricula)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_tarjetas(self, ctx) -> QWidget:
+        contenedor = QWidget()
+        cuadricula = QGridLayout(contenedor)
+        cuadricula.setContentsMargins(0, 0, 0, 0)
+        cuadricula.setSpacing(10)
+        for i, comp in enumerate(self.ev.compromisos):
+            self._agregar_tarjeta(cuadricula, comp.clave, comp.nombre, comp, i, 0, ctx)
+        for i, pendiente in enumerate(self.ev.pendientes):
+            self._agregar_tarjeta(cuadricula, pendiente.clave, pendiente.nombre, None, i, 1, ctx)
+        for columna in range(3):
+            cuadricula.setColumnStretch(columna, 1)
+        cuadricula.setRowStretch(0, 3)
+        cuadricula.setRowStretch(1, 2)
+        return contenedor
+
+    def _agregar_tarjeta(self, cuadricula, clave, nombre, comp, columna, fila, ctx):
+        tarjeta = TarjetaCompromiso(clave, nombre, comp, ctx.paleta)
+        tarjeta.marcar(clave == self.compromiso)
+        tarjeta.clicked.connect(lambda c=clave: self._cb_compromiso(c))
+        self.tarjetas[clave] = tarjeta
+        cuadricula.addWidget(tarjeta, fila, columna)
+
+    # ----- detalle del compromiso (S8) -----
+    def _construir_detalle(self, ctx, registros) -> QWidget:
+        marco, caja = _tarjeta()
+        nombre = self.tarjetas[self.compromiso].lbl_nombre.text()
+        self.lbl_detalle_titulo = _etiqueta(f"Detalle: {nombre}", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_detalle_titulo)
+        if self.compromiso not in COMPROMISOS_ACTIVOS:
+            self.lbl_pendiente_detalle = _etiqueta(evaluacion.TEXTO_PENDIENTE, "M27ChipPendiente")
+            caja.addWidget(self.lbl_pendiente_detalle, 0, Qt.AlignLeft)
+            return marco
+        clave = self.compromiso
+        d = evaluacion.detalle_compromiso(registros.get(clave) or (), clave, self.ev.anio, self.ev.mes)
+        aviso = evaluacion.aviso_sin_mes(d.sin_mes)
+        if aviso:
+            self.lbl_sin_mes = _etiqueta(aviso, "M27AvisoSinMes")
+            caja.addWidget(self.lbl_sin_mes, 0, Qt.AlignLeft)
+        if d.filas:
+            caja.addLayout(self._construir_tabla(d))
+        else:
+            self.lbl_vacio_detalle = _etiqueta("Sin registros este mes.", "M27Vacio")
+            caja.addWidget(self.lbl_vacio_detalle)
+        pie = QHBoxLayout()
+        pie.addWidget(_etiqueta("Estos registros salen de lo que el Dinamizador llena en el Informe Cuatrimestral.",
+                                "M27TarjetaNota"))
+        if self._puede_ir_al_informe:
+            self.btn_informe = QPushButton("Ir al informe →")
+            self.btn_informe.setObjectName("M27Enlace")
+            self.btn_informe.setCursor(Qt.PointingHandCursor)
+            self.btn_informe.clicked.connect(lambda _=False, c=clave: self._cb_informe(c))
+            pie.addWidget(self.btn_informe)
+        pie.addStretch(1)
+        caja.addLayout(pie)
+        return marco
+
+    def _construir_tabla(self, d) -> QGridLayout:
+        clave = d.clave
+        tabla = QGridLayout()
+        tabla.setHorizontalSpacing(14)
+        tabla.setVerticalSpacing(6)
+        izquierda, centro = Qt.AlignLeft | Qt.AlignVCenter, Qt.AlignHCenter | Qt.AlignVCenter
+        encabezados = [(_TEMA_ENCABEZADO[clave], izquierda), ("Categoría", izquierda), ("Duración", centro),
+                       (_ENCABEZADO_QUIEN[clave], izquierda), ("Puntos", centro)]
+        for i, (texto, alineacion) in enumerate(encabezados):
+            lbl = _etiqueta(texto, "M27Encabezado", alineacion)
+            self.encabezados_detalle.append(lbl)
+            tabla.addWidget(lbl, 0, i)
+        fila_n = 1
+        for fila in d.filas:
+            tabla.addWidget(self._linea(), fila_n, 0, 1, 5)
+            fila_n += 1
+            horas = _horas_texto(fila.horas)
+            tooltip = reglas.desglose(reglas.Puntos(fila.pts_categoria, fila.pts_duracion, fila.pts_quien), _ETIQUETA_QUIEN[clave])
+            celdas = [
+                _etiqueta(fila.tema or "—", "M27Celda", ajustar=True),
+                self._con_chip(fila.categoria or "—", fila.pts_categoria, False),
+                self._con_chip(f"{horas} h" if horas != "—" else horas, fila.pts_duracion, True),
+                self._con_chip(fila.quien or "—", fila.pts_quien, False),
+                _etiqueta(str(fila.puntos), "M27CeldaPuntos", centro),
+            ]
+            for i, celda in enumerate(celdas):
+                celda.setToolTip(tooltip)
+                tabla.addWidget(celda, fila_n, i, Qt.AlignVCenter)
+            self.filas_detalle.append(celdas)
+            fila_n += 1
+        tabla.addWidget(self._linea(), fila_n, 0, 1, 5)
+        self.lbl_total_detalle = _etiqueta("Total acumulado del mes", "M27TarjetaNota", Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_total_puntos = _etiqueta(f"{d.total_puntos} / {d.meta}", "M27CeldaPuntos", centro)
+        tabla.addWidget(self.lbl_total_detalle, fila_n + 1, 0, 1, 4)
+        tabla.addWidget(self.lbl_total_puntos, fila_n + 1, 4)
+        for columna, peso in enumerate((4, 4, 2, 3, 2)):
+            tabla.setColumnStretch(columna, peso)
+        return tabla
+
+    @staticmethod
+    def _linea() -> QFrame:
+        linea = QFrame()
+        linea.setObjectName("M27Linea")
+        linea.setFixedHeight(1)
+        return linea
+
+    @staticmethod
+    def _con_chip(texto: str, puntos: int, centrado: bool) -> QWidget:
+        celda = QWidget()
+        fila = QHBoxLayout(celda)
+        fila.setContentsMargins(0, 0, 0, 0)
+        fila.setSpacing(6)
+        if centrado:
+            fila.addStretch(1)
+        fila.addWidget(_etiqueta(texto, "M27Celda", ajustar=True))
+        fila.addWidget(_etiqueta(str(puntos), "M27Chip"))
+        fila.addStretch(1)
+        return celda
+
+    # ----- tira mes a mes (S9) -----
+    def _construir_tira(self, ctx) -> QWidget:
+        marco, caja = _tarjeta()
+        info = ctx.infoplaza or {}
+        nombre = info.get("nombre") or (f"N.º {info.get('numero')}" if info.get("numero") is not None else "")
+        titulo = QHBoxLayout()
+        titulo.setSpacing(10)
+        self.lbl_tira_titulo = _etiqueta(f"Cumplimiento mes a mes — {nombre}".rstrip(" —"), "M27TarjetaTitulo")
+        titulo.addWidget(self.lbl_tira_titulo)
+        titulo.addWidget(_etiqueta("(cada mes se evalúa de forma independiente sobre 100 %)", "M27TarjetaNota"))
+        titulo.addStretch(1)
+        acum = self.acumulado
+        if acum.con_datos > 0 and acum.promedio_decimas is not None:
+            self.lbl_promedio = _etiqueta(
+                f"Promedio acumulado {evaluacion.etiqueta_corta(*acum.desde)} – {evaluacion.etiqueta_corta(*acum.hasta)}: "
+                f"{decimas_texto(acum.promedio_decimas)} %", "M27ChipPromedio")
+            titulo.addWidget(self.lbl_promedio)
+        caja.addLayout(titulo)
+        columnas = QHBoxLayout()
+        columnas.setSpacing(6)
+        for ev in self.tira:
+            columna = ColumnaMes(ev, ctx.paleta)
+            columna.marcar(ctx.mes == (ev.anio, ev.mes))
+            columna.clicked.connect(lambda a=ev.anio, m=ev.mes: self._cb_mes(a, m))
+            self.columnas_mes.append(columna)
+            columnas.addWidget(columna, 1)
+        caja.addLayout(columnas)
+        return marco
+
+
+# ---------------------------------------------------------------------------
 # Widget principal
 # ---------------------------------------------------------------------------
 class Metas2027Widget(QWidget):
@@ -336,6 +889,7 @@ class Metas2027Widget(QWidget):
         self._mes_sel: Optional[Tuple[int, int]] = None
         self._mes_en_curso: Optional[Tuple[int, int]] = None
         self._infoplaza_sel: Optional[int] = None
+        self._comp_sel = COMPROMISOS_ACTIVOS[0]     # compromiso cuyo detalle se ve en «Mi cumplimiento» (S7)
         self._fuentes: Dict[Tuple, _Fuente] = {}
         self._paginas: Dict[str, _PaginaPestana] = {}
 
@@ -755,8 +1309,8 @@ class Metas2027Widget(QWidget):
             self._actualizar_encabezado()
             if self.pestana_actual() == "ip":
                 self._cargar_pestana_actual()                # ya se sabe qué Infoplaza mostrar
-                self._render_actual()
-                return
+            self._render_actual()                            # el nombre y la regional llegan a la vista (título de la tira)
+            return
         if llegada in self._fuentes_de(self.pestana_actual() or ""):
             self._render_actual()
 
@@ -840,27 +1394,51 @@ class Metas2027Widget(QWidget):
         return cuerpo
 
     @staticmethod
-    def _resumen_infoplaza(ctx: ContextoVista) -> str:
-        info = ctx.infoplaza or {}
-        nombre = f"{info.get('nombre')} · " if info.get("nombre") else ""
-        registros = ctx.registros or {}
-        mes = evaluacion.nombre_mes_anio(*ctx.mes) if ctx.mes else ""
-        return (f"{nombre}N.º {info.get('numero')} · {mes} · datos cargados: "
-                f"{len(registros.get('capacitaciones', []))} capacitaciones, "
-                f"{len(registros.get('virtuales', []))} cursos virtuales, "
-                f"{len(registros.get('actividades', []))} actividades")
-
-    @staticmethod
     def _resumen_nacional(ctx: ContextoVista) -> str:
         registros = getattr(ctx.nacional, "registros", {}) or {}
         mes = evaluacion.nombre_mes_anio(*ctx.mes) if ctx.mes else ""
         return f"{mes} · datos cargados: {len(ctx.catalogo)} Infoplazas en el catálogo, {len(registros)} con registros"
 
     def _render_mi_cumplimiento(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx, self._resumen_infoplaza(ctx))
+        return self._vista_cumplimiento(ctx)
 
     def _render_detalle_infoplaza(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx, self._resumen_infoplaza(ctx))
+        return self._vista_cumplimiento(ctx)
+
+    def _vista_cumplimiento(self, ctx: ContextoVista) -> QWidget:
+        """«Mi cumplimiento» y «Detalle por Infoplaza» son la misma vista, de la Infoplaza del contexto (S7)."""
+        numero = _entero((ctx.infoplaza or {}).get("numero"))
+        # El Informe muestra la Infoplaza cargada: el atajo solo tiene sentido si es la que se está viendo.
+        puede_ir = not ctx.es_guerrero or numero == self._numero_propio()
+        return VistaCumplimiento(ctx, self._comp_sel, al_elegir_mes=self._elegir_mes_desde_vista,
+                                 al_elegir_compromiso=self._elegir_compromiso, al_ir_al_informe=self._ir_al_informe,
+                                 puede_ir_al_informe=puede_ir)
+
+    def _elegir_mes_desde_vista(self, anio: int, mes: int):
+        """Clic en un mes de la tira: lo elige en el selector del encabezado (que vuelve a pintar)."""
+        if (anio, mes) in self._meses:
+            self.combo_mes.setCurrentIndex(self._meses.index((anio, mes)))
+
+    def _elegir_compromiso(self, clave: str):
+        if clave in COMPROMISOS_TARJETAS and clave != self._comp_sel:
+            self._comp_sel = clave
+            self._render_actual()
+
+    def _ir_al_informe(self, clave: str):
+        """«Ir al informe →»: abre el Informe Cuatrimestral en la pestaña del compromiso (si la ventana principal la tiene)."""
+        informe = getattr(self.main_app, "tab_informe_cuatrimestral", None)
+        if informe is None:
+            return
+        try:
+            boton = getattr(getattr(self.main_app, "sidebar", None), "btn_informe_cuatrimestral", None)
+            if boton is not None:
+                boton.click()
+            destino = getattr(informe, {"capacitaciones": "tab_capacitaciones", "virtuales": "tab_cursos_virtuales",
+                                        "actividades": "tab_actividades"}.get(clave, ""), None)
+            if destino is not None:
+                informe.tabs.setCurrentWidget(destino)
+        except Exception:
+            pass                                             # el atajo es una comodidad: nunca debe romper la pantalla
 
     def _render_vista_nacional(self, ctx: ContextoVista) -> QWidget:
         return self._marcador(ctx, self._resumen_nacional(ctx))
