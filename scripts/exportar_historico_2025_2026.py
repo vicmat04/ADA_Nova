@@ -131,9 +131,14 @@ def transformar(filas_hoja: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     No muta la entrada. Lanza ValueError ante filas sin número de Infoplaza o con valores no numéricos.
     """
     filas: List[Dict[str, Any]] = []
+    requeridas = [m.columna_hoja for m in HISTORICO_METAS] + [encabezado for _, encabezado in HISTORICO_MESES]
     for original in filas_hoja:
         if all(_texto(v) == "" for v in original.values()):
             continue
+        # A renamed or missing sheet header must fail loudly, never export silent zeros.
+        faltantes = [c for c in requeridas if c not in original]
+        if faltantes:
+            raise ValueError("La hoja no tiene las columnas: " + ", ".join(f"«{c}»" for c in faltantes))
         numero = _numero_infoplaza(original)
         if numero is None:
             raise ValueError("Fila con datos pero sin «# Info» (número de Infoplaza)")

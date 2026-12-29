@@ -193,13 +193,26 @@ class Transformacion(unittest.TestCase):
         self.assertIs(fila["reporte_2026_03"], False)
         self.assertEqual(set(fila), set(exportar.COLUMNAS))
 
-    def test_columna_ausente_cuenta_como_vacia(self):
-        hoja = fila_hoja(3)
-        del hoja["Mesas"]
-        del hoja["Julio"]
-        (fila,) = exportar.transformar([hoja])
+    def test_columna_ausente_se_rechaza(self):
+        """A renamed/missing sheet header must not export silent zeros (T3 verify advisory 1)."""
+        for columna in ("Mesas", "Julio"):
+            hoja = fila_hoja(3)
+            del hoja[columna]
+            with self.assertRaises(ValueError) as ctx:
+                exportar.transformar([hoja])
+            self.assertIn(columna, str(ctx.exception))
+
+    def test_celda_vacia_sigue_contando_como_cero(self):
+        (fila,) = exportar.transformar([fila_hoja(3, Mesas="", Julio="")])
         self.assertEqual(fila["mesas_valor"], 0)
         self.assertIs(fila["reporte_2026_07"], False)
+
+    def test_alcance_solo_lectura_y_sin_escrituras(self):
+        self.assertEqual(exportar.ALCANCE_SOLO_LECTURA,
+                         ["https://www.googleapis.com/auth/spreadsheets.readonly"])
+        fuente = (RAIZ / "scripts" / "exportar_historico_2025_2026.py").read_text(encoding="utf-8")
+        for metodo in ("update_cell", "append_row", "add_worksheet", "batch_update", ".clear(", "_download_from_sheets("):
+            self.assertNotIn(metodo, fuente)
 
     def test_texto_no_numerico_es_error_sin_valor_en_el_mensaje(self):
         with self.assertRaises(ValueError) as ctx:
