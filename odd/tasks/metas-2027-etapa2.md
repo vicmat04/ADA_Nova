@@ -65,7 +65,7 @@ Out of scope: Etapa 3 (Desafío: tab «Desafío del mes» `index.html:405-435`, 
 | T11 Export Excel (D11 confirmed) | S10, S11 | worker, test-first | `b06cecb`, `e87da09` |
 | T12 Verify: untouched «Metas Mensuales»/«Cuadro de Metas»/`metas_*.py` (git diff), Informe + PDF + Exportar Consolidado unchanged, role switching, full suite | S4, S5, S14 | verify (independent) | `0c23220` |
 | T13 Version bump 4.2.0.0 and docs/novedades (D15) — shared code | S4 | inline | `9098a69`, `c939af8` |
-| T14 `refresh_infoplaza()` in a background QThread (freeze after startup, user 185) — **HIGH RISK: shared code + concurrency** (`informe_cuatrimestral_module.py`; `ADA_Nova.py` only calls it) | S15 | worker + independent verify (differential vs HEAD, threads, startup race with the preload) | uncommitted |
+| T14 `refresh_infoplaza()` in a background QThread (freeze after startup, user 185) — **HIGH RISK: shared code + concurrency** (`informe_cuatrimestral_module.py`; `ADA_Nova.py` only calls it) | S15 | worker + independent verify (differential vs HEAD, threads, startup race with the preload) | `ff1ad10` |
 
 ## Log
 
