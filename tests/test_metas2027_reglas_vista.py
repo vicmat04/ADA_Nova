@@ -28,7 +28,7 @@ import test_metas2027_historico_vista as hist  # noqa: E402
 import test_metas2027_module as base  # noqa: E402
 
 NOTA = ("Se evalúa mes a mes desde septiembre 2026. Cada mes es independiente y vale 100 %: Capacitaciones 70 % + "
-        "Actividades 30 %. Al iniciar un mes los puntos vuelven a cero.")
+        "Actividades 30 % cuando estén definidos los 5 compromisos. Al iniciar un mes los puntos vuelven a cero.")
 AVISO = "Se evalúan 3 de 5 compromisos: por ahora el máximo posible es 65 %"
 ENCABEZADOS = ["Compromiso", "Valor", "Meta", "Cómo suma puntos", "De dónde sale", "Estado"]
 ORDEN = ["capacitaciones", "virtuales", "formacion", "actividades", "redes", "desafio"]

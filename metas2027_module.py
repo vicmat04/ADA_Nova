@@ -2428,8 +2428,8 @@ class VistaReglas(QScrollArea):
         raiz.setSpacing(12)
         self.lbl_nota = _etiqueta(
             f"Se evalúa mes a mes desde {_periodo_inicio_texto()}. Cada mes es independiente y vale 100 %: "
-            f"Capacitaciones {BLOQUE_CAPACITACIONES} % + Actividades {BLOQUE_ACTIVIDADES} %. "
-            "Al iniciar un mes los puntos vuelven a cero.", "M27NotaInfo", ajustar=True)
+            f"Capacitaciones {BLOQUE_CAPACITACIONES} % + Actividades {BLOQUE_ACTIVIDADES} % "
+            "cuando estén definidos los 5 compromisos. Al iniciar un mes los puntos vuelven a cero.", "M27NotaInfo", ajustar=True)
         self.lbl_aviso_maximo = _etiqueta(evaluacion.AVISO_MAXIMO, "M27Aviso", ajustar=True)   # va en «Cómo se evalúa cada mes»
         raiz.addWidget(self.lbl_nota)
         raiz.addWidget(self._construir_tabla())
