@@ -919,9 +919,9 @@ class PreserveTest(AcuBase):
         w.seleccionar_pestana("nac")
         self.assertIsInstance(w.pagina("nac").cuerpo(), modulo.VistaNacional)
 
-    def test_historico_y_reglas_siguen_siendo_marcadores(self):
+    def test_reglas_sigue_siendo_marcador(self):                         # «Histórico» lo llena T9
         w = self.abrir()
-        for clave in ("hist", "reglas"):
+        for clave in ("reglas",):
             w.seleccionar_pestana(clave)
             self.assertTrue(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina(clave))), clave)
 

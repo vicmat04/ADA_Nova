@@ -17,7 +17,7 @@ Cómo se enchufan las vistas (T6-T10)
 ------------------------------------
 Cada pestaña tiene un método `_render_*` que recibe un `ContextoVista` y devuelve el `QWidget` que será el
 cuerpo de la pestaña (el cascarón lo coloca, reemplaza el anterior y vuelve a llamarlo al cambiar mes,
-Infoplaza, datos o tema). Las de T9-T10 aún devuelven un marcador «en construcción»; T6, T7 y T8 ya están hechas:
+Infoplaza, datos o tema). La de T10 aún devuelve un marcador «en construcción»; T6, T7, T8 y T9 ya están hechas:
 
     _render_mi_cumplimiento(ctx)      T6 (rol Dinamizador)      ctx.registros = registros de la Infoplaza
     _render_detalle_infoplaza(ctx)    T6 (rol Guerrero)         ídem, de la Infoplaza elegida
@@ -30,7 +30,10 @@ Infoplaza, datos o tema). Las de T9-T10 aún devuelven un marcador «en construc
                                       KPI y una fila por Infoplaza con un valor por mes); Dinamizador: ctx.registros
                                       → `VistaAcumuladoPropio` (solo su Infoplaza, un mes por fila). Solo calculan
                                       con `acumulado_infoplazas` / `tira_mensual` / `acumulado` de T1.
-    _render_historico(ctx)            T9 (carga con `cargar_historico`, no la hace el cascarón)
+    _render_historico(ctx)            T9 (S12)  ctx.historico = filas de `metas_historico_2025_2026` (Dinamizador: la suya;
+                                      Guerrero: todas) → `VistaHistorico` (resultado de una Infoplaza + cuadro nacional con
+                                      filtro, búsqueda y clic). Se baja una sola vez con `CargaHistoricoThread` (copia fija:
+                                      no caduca ni depende del mes).
     _render_reglas(ctx)               T10
 
 API pública para las vistas: `mes_seleccionado()`, `infoplaza_seleccionada()`, `abrir_detalle_infoplaza(n)`,
@@ -166,6 +169,23 @@ def hoja_de_estilo(p: Dict[str, str]) -> str:
     {hoja_de_estilo_cumplimiento(p)}
     {hoja_de_estilo_nacional(p)}
     {hoja_de_estilo_acumulado(p)}
+    {hoja_de_estilo_historico(p)}
+    """
+
+
+def hoja_de_estilo_historico(p: Dict[str, str]) -> str:
+    """Reglas de «Histórico 2025–2026» (T9): Infoplaza elegida y chips Sí/No de los reportes mensuales."""
+    return f"""
+    QLabel#M27HistInfoplaza {{ color: {p['cian']}; font-size: 14px; font-weight: 600; }}
+    QLabel#M27ReporteMes {{ color: {p['mute']}; font-size: 12px; }}
+    QLabel#M27ChipCongelado[tipo="congelado"] {{ color: {p['cian']}; background: {p['seleccion']}; border-radius: 8px;
+        padding: 1px 9px; font-size: 12px; font-weight: bold; }}
+    QLabel#M27ReporteChip[reporte="si"] {{ color: #ffffff; background: {COLORES_BANDA['verde']}; border-radius: 9px;
+        padding: 3px 12px; font-size: 13px; font-weight: bold; }}
+    QLabel#M27ReporteChip[reporte="no"] {{ color: {p['mute']}; background: {p['chip']}; border-radius: 9px;
+        padding: 3px 12px; font-size: 13px; font-weight: bold; }}
+    QLabel#M27ReporteChip[reporte="na"] {{ color: {p['mute']}; background: transparent; border-radius: 9px;
+        padding: 3px 12px; font-size: 13px; }}
     """
 
 
@@ -306,6 +326,7 @@ class ContextoVista:
     registros: Optional[Dict[str, List[Dict[str, Any]]]] = None   # forma de T1 de esa Infoplaza (sep 2026 → hoy)
     nacional: Optional[Any] = None              # `metas2027_datos.DatosNacionales`
     catalogo: Sequence[Dict[str, Any]] = ()     # [{"numero", "nombre", "regional", "cerrada"}]
+    historico: Optional[List[Dict[str, Any]]] = None   # filas de `metas_historico_2025_2026` (la propia, o todas en Modo Guerrero)
 
 
 # ---------------------------------------------------------------------------
@@ -954,6 +975,7 @@ class _DelegadoRanking(QStyledItemDelegate):
         super().__init__(parent)
         self.paleta = paleta_
         self.fila_resaltada = -1
+        self.fila_elegida = -1                   # «Histórico»: la Infoplaza cuyo resultado se ve arriba
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), ALTO_FILA)
@@ -969,7 +991,7 @@ class _DelegadoRanking(QStyledItemDelegate):
         p, rect = self.paleta, option.rect
         pintor.save()
         pintor.setRenderHint(QPainter.Antialiasing)
-        if index.row() == self.fila_resaltada:
+        if index.row() in (self.fila_resaltada, self.fila_elegida):
             pintor.fillRect(rect, QColor(p["seleccion"]))
         pintor.setPen(QColor(p["fila"]))
         pintor.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
@@ -1875,6 +1897,424 @@ class VistaAcumuladoPropio(_VistaRango):
 
 
 # ---------------------------------------------------------------------------
+# «Histórico 2025–2026» (T9, S12): resultado final del período cerrado nov 2025 – ago 2026, solo lectura
+# ---------------------------------------------------------------------------
+TEXTO_PERIODO_CERRADO = ("🔒 Período 2025–2026 cerrado (nov 2025 – ago 2026). Solo lectura. Se conserva tal como cerró: "
+                         "mismas metas, mismos pesos y el resultado final. Queda guardado como una tabla estática en "
+                         "Supabase, para que siga disponible aunque la hoja de Google original deje de funcionar.")
+TEXTO_NOTA_PUESTO = ("El puesto regional lo calcula la app a partir del avance final (los empates se ordenan por N.º); "
+                     "no es un ranking oficial.")
+TEXTO_ELEGIR_INFOPLAZA = "Seleccione una Infoplaza en el cuadro inferior."
+TEXTO_SIN_CIERRE = "Esta Infoplaza no tiene resultado en el cierre 2025–2026."
+TEXTO_HISTORICO_VACIO = "El histórico 2025–2026 no tiene datos."
+TEXTO_CARGANDO_HISTORICO = "Cargando el histórico 2025–2026…"
+TEXTO_RECONOCIMIENTO = "Según cierre"
+TEXTO_BONO = "Especialidad (Bonus) ⭐"
+UMBRAL_VERDE_HISTORICO = 900             # décimas: ≥ 90 % de 100 es verde, ≥ 60 % ámbar (misma regla 90 / 60 que la app; el máximo del cierre es 100)
+UMBRAL_AMBAR_HISTORICO = 600
+COLUMNAS_HISTORICO = (
+    ("#", 48, False, ""),
+    ("N.º", 64, False, ""),
+    ("Infoplaza", 0, False, ""),
+    ("Regional", 120, False, ""),
+    ("Puesto regional", 130, True, ""),
+    ("Avance final", 130, True, ""),
+)
+COL_HIST_NUMERO, COL_HIST_NOMBRE, COL_HIST_REGIONAL, COL_HIST_PUESTO, COL_HIST_AVANCE = 1, 2, 3, 4, 5
+
+
+def banda_historico_decimas(avance_decimas: int) -> str:
+    """Banda del avance final del cierre (décimas de un máximo de 100): verde ≥ 90, ámbar ≥ 60, rojo debajo."""
+    if avance_decimas >= UMBRAL_VERDE_HISTORICO:
+        return "verde"
+    if avance_decimas >= UMBRAL_AMBAR_HISTORICO:
+        return "ambar"
+    return "rojo"
+
+
+def _decimal(valor: Any) -> float:
+    """Número de una celda de la tabla (PostgREST devuelve NUMERIC como número o como texto); vacío = 0."""
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _cantidad_texto(valor: float) -> str:
+    return str(int(valor)) if valor == int(valor) else f"{valor:g}"
+
+
+@dataclass(frozen=True)
+class MetaHistorica:
+    """Una meta del Acuerdo 2025–2026 de una Infoplaza: cantidad lograda, puntos logrados y lo que vale."""
+    clave: str
+    nombre: str
+    peso: float
+    meta_total: float
+    bonus: bool
+    valor: float
+    logrado: float
+
+    @property
+    def fraccion(self) -> float:
+        return min(self.logrado / self.peso, 1.0) if self.peso > 0 and self.logrado > 0 else 0.0
+
+
+@dataclass(frozen=True)
+class ResultadoHistorico:
+    numero: int
+    nombre: str
+    regional: str
+    metas: Tuple[MetaHistorica, ...]          # las 10 metas en el orden del Acuerdo y, al final, el bono
+    avance_decimas: int
+    puesto: int
+    total_regional: int
+    reportes: Tuple[Tuple[str, bool], ...]    # («Nov 25», subió el reporte) de nov 2025 a ago 2026
+
+    @property
+    def avance(self) -> float:
+        return self.avance_decimas / 10
+
+    @property
+    def banda(self) -> str:
+        return banda_historico_decimas(self.avance_decimas)
+
+
+def resultado_historico(fila: Dict[str, Any]) -> ResultadoHistorico:
+    """Resultado de una fila de `metas_historico_2025_2026`; el avance final y el puesto son los guardados al cierre."""
+    from metas2027_datos import HISTORICO_MESES, HISTORICO_METAS      # constantes congeladas del cierre (T3)
+    metas = tuple(MetaHistorica(m.clave, m.nombre, m.peso, m.meta_total, m.bonus, _decimal(fila.get(f"{m.clave}_valor")),
+                                _decimal(fila.get(f"{m.clave}_logrado")))
+                  for m in sorted(HISTORICO_METAS, key=lambda m: m.bonus))
+    reportes = tuple((evaluacion.etiqueta_corta(*(int(x) for x in sufijo.split("_"))), bool(fila.get(f"reporte_{sufijo}")))
+                     for sufijo, _ in HISTORICO_MESES)
+    return ResultadoHistorico(_entero(fila.get("infoplaza_numero")) or 0, str(fila.get("nombre_infoplaza") or ""),
+                              str(fila.get("regional") or ""), metas, round(_decimal(fila.get("avance_final")) * 10),
+                              _entero(fila.get("puesto_regional")) or 0, _entero(fila.get("total_regional")) or 0, reportes)
+
+
+class VistaHistorico(QScrollArea):
+    """Cuerpo de «Histórico 2025–2026» (S12, solo lectura) para el Dinamizador y el Modo Guerrero.
+
+    Solo pinta lo que trae `ctx.historico` (filas de `metas_historico_2025_2026`); no accede a datos ni a la nube.
+    Arriba, el resultado de UNA Infoplaza: avance final (con su banda), «Reconocimiento — Según cierre», puesto
+    regional (derivado por la app, no oficial), las 10 metas con su peso, cantidad y puntos logrados (más la fila del
+    bono) y los reportes Sí/No de cada mes. La fuente no tiene la serie mensual del avance, así que no hay gráfico.
+    El Dinamizador ve solo la suya. El Guerrero ve además el cuadro final nacional (tabla pintada por un delegado, sin
+    un widget por fila) con filtro regional y búsqueda; un clic en una fila elige esa Infoplaza y su resultado se
+    muestra arriba, sin salir de la pestaña. La elegida, el filtro y la búsqueda salen por `al_cambiar(numero,
+    regional, busqueda)` para que el cascarón los recuerde entre pintados.
+    """
+
+    def __init__(self, ctx: "ContextoVista", numero: Optional[int] = None, regional: str = "", busqueda: str = "",
+                 al_cambiar=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Scroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.oscuro = ctx.oscuro
+        self.paleta = ctx.paleta
+        self.es_guerrero = ctx.es_guerrero
+        self._cb_cambiar = al_cambiar or (lambda numero, regional, busqueda: None)
+        # Atributos que las pruebas y las capturas leen
+        self.resultados: Dict[int, ResultadoHistorico] = {}
+        self.orden: List[ResultadoHistorico] = []
+        self.numeros: List[int] = []
+        self.elegida: Optional[int] = None
+        self.lbl_candado = self.lbl_avance = self.lbl_avance_titulo = self.lbl_infoplaza = self.lbl_nota_puesto = None
+        self.lbl_reconocimiento_titulo = self.lbl_reconocimiento_valor = None
+        self.lbl_puesto_titulo = self.lbl_puesto_valor = None
+        self.filas_metas: Dict[str, Tuple[QLabel, QLabel, QLabel, QLabel, BarraProgreso]] = {}
+        self.reportes: List[Tuple[QLabel, QLabel]] = []
+        self.lbl_tabla_titulo = self.chip_congelado = self.combo_regional = self.buscador = None
+        self.lbl_sin_resultados = self.lbl_hint = self.lbl_conteo = self.tabla = self.delegado = None
+        self._regional, self._busqueda = regional or "", busqueda or ""
+
+        for fila in ctx.historico or []:
+            r = resultado_historico(fila)
+            self.resultados[r.numero] = r
+        if ctx.es_guerrero:
+            self.elegida = numero if numero in self.resultados else None
+        else:
+            propio = _entero((ctx.infoplaza or {}).get("numero"))
+            self.elegida = propio if propio in self.resultados else None
+
+        interior = QWidget()
+        interior.setObjectName("M27ScrollInterior")
+        self._raiz = QVBoxLayout(interior)
+        self._raiz.setContentsMargins(14, 14, 14, 14)
+        self._raiz.setSpacing(12)
+        self.lbl_candado = _etiqueta(TEXTO_PERIODO_CERRADO, "M27NotaInfo", ajustar=True)
+        self._raiz.addWidget(self.lbl_candado)
+        self._detalle: Optional[QWidget] = None
+        self._caja_detalle = QVBoxLayout()
+        self._caja_detalle.setContentsMargins(0, 0, 0, 0)
+        self._raiz.addLayout(self._caja_detalle)
+        if ctx.es_guerrero:
+            self._raiz.addWidget(self._construir_cuadro_nacional())
+        self._reconstruir_detalle()
+        self._raiz.addStretch(1)
+        self.setWidget(interior)
+        self.viewport().setAutoFillBackground(False)
+
+    # ----- resultado de una Infoplaza -----
+    def _reconstruir_detalle(self):
+        anterior = self._detalle
+        if anterior is not None:
+            self._caja_detalle.removeWidget(anterior)
+            anterior.setParent(None)
+            anterior.deleteLater()
+        self._detalle = self._construir_detalle(self.resultados.get(self.elegida) if self.elegida is not None else None)
+        self._caja_detalle.addWidget(self._detalle)
+
+    def _construir_detalle(self, r: Optional[ResultadoHistorico]) -> QWidget:
+        contenedor = QWidget()
+        caja = QVBoxLayout(contenedor)
+        caja.setContentsMargins(0, 0, 0, 0)
+        caja.setSpacing(12)
+        fila = QHBoxLayout()
+        fila.setSpacing(12)
+        fila.addWidget(self._construir_resumen(r), 2)
+        fila.addWidget(self._construir_metas(r), 3)
+        caja.addLayout(fila)
+        caja.addWidget(self._construir_reportes(r))
+        return contenedor
+
+    def _construir_resumen(self, r: Optional[ResultadoHistorico]) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_avance = _etiqueta("—" if r is None else f"{decimas_texto(r.avance_decimas)} %", "M27Total",
+                                    Qt.AlignLeft | Qt.AlignBottom)
+        if r is not None:
+            self.lbl_avance.setProperty("banda", r.banda)
+            self.lbl_avance.setStyleSheet(f"color: {COLORES_BANDA[r.banda]};")
+        else:
+            self.lbl_avance.setStyleSheet(f"color: {self.paleta['mute']};")
+        self.lbl_avance_titulo = _etiqueta("avance final", "M27TotalMes", Qt.AlignLeft | Qt.AlignVCenter)
+        encabezado = QHBoxLayout()
+        encabezado.setSpacing(10)
+        encabezado.addWidget(self.lbl_avance)
+        encabezado.addWidget(self.lbl_avance_titulo, 0, Qt.AlignBottom)
+        encabezado.addStretch(1)
+        caja.addLayout(encabezado)
+        datos = QHBoxLayout()
+        datos.setSpacing(24)
+        self.lbl_reconocimiento_titulo = _etiqueta("Reconocimiento", "M27MiniTitulo")
+        self.lbl_reconocimiento_valor = _etiqueta(TEXTO_RECONOCIMIENTO, "M27MiniValor")
+        self.lbl_puesto_titulo = _etiqueta("Puesto regional", "M27MiniTitulo")
+        self.lbl_puesto_valor = _etiqueta("—" if r is None else f"{r.puesto} de {r.total_regional}", "M27MiniValor")
+        for titulo, valor in ((self.lbl_reconocimiento_titulo, self.lbl_reconocimiento_valor),
+                              (self.lbl_puesto_titulo, self.lbl_puesto_valor)):
+            columna = QVBoxLayout()
+            columna.setSpacing(1)
+            columna.addWidget(titulo)
+            columna.addWidget(valor)
+            datos.addLayout(columna)
+        datos.addStretch(1)
+        caja.addLayout(datos)
+        texto = TEXTO_ELEGIR_INFOPLAZA if r is None else " · ".join(
+            [r.nombre or f"Infoplaza {r.numero}", f"N.º {r.numero}"] + ([f"Regional {r.regional}"] if r.regional else []))
+        self.lbl_infoplaza = _etiqueta(texto, "M27HistInfoplaza", ajustar=True)
+        self.lbl_nota_puesto = _etiqueta(TEXTO_NOTA_PUESTO, "M27TarjetaNota", ajustar=True)
+        caja.addWidget(self.lbl_infoplaza)
+        caja.addWidget(self.lbl_nota_puesto)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_metas(self, r: Optional[ResultadoHistorico]) -> QWidget:
+        from metas2027_datos import HISTORICO_METAS
+        marco, caja = _tarjeta()
+        caja.addWidget(_etiqueta("Acuerdo de Metas 2025–2026 — resultado final por meta", "M27TarjetaTitulo"))
+        cuadricula = QGridLayout()
+        cuadricula.setHorizontalSpacing(14)
+        cuadricula.setVerticalSpacing(7)
+        cuadricula.setColumnStretch(0, 1)
+        cuadricula.setColumnStretch(4, 1)
+        for c, (texto, derecha) in enumerate((("Meta", False), ("Peso", True), ("Cantidad", True), ("Logrado", True), ("", False))):
+            cuadricula.addWidget(_etiqueta(texto, "M27Encabezado", Qt.AlignRight | Qt.AlignVCenter if derecha else Qt.AlignLeft | Qt.AlignVCenter), 0, c)
+        self.filas_metas = {}
+        por_clave = {m.clave: m for m in r.metas} if r is not None else {}
+        for i, base_ in enumerate(sorted(HISTORICO_METAS, key=lambda m: m.bonus), 1):
+            m = por_clave.get(base_.clave)
+            nombre = _etiqueta(TEXTO_BONO if base_.bonus else base_.nombre, "M27Celda")
+            peso = _etiqueta("extra" if base_.bonus else f"{_cantidad_texto(base_.peso)} %", "M27Celda", Qt.AlignRight | Qt.AlignVCenter)
+            cantidad = _etiqueta("—" if m is None else f"{_cantidad_texto(m.valor)} / {_cantidad_texto(base_.meta_total)}",
+                                 "M27Celda", Qt.AlignRight | Qt.AlignVCenter)
+            if m is None or (base_.bonus and m.logrado <= 0):
+                logrado_texto = "—"
+            else:
+                logrado_texto = f"{'+' if base_.bonus else ''}{m.logrado:.1f} %"
+            logrado = _etiqueta(logrado_texto, "M27CeldaPuntos", Qt.AlignRight | Qt.AlignVCenter)
+            completa = m is not None and m.fraccion >= 1.0
+            barra = BarraProgreso(0.0 if m is None else m.fraccion,
+                                  COLORES_BANDA["verde"] if completa else self.paleta["cian"], self.paleta["pista"])
+            if m is not None:
+                logrado.setToolTip(f"{m.logrado:.2f} de {_cantidad_texto(base_.peso)} puntos")
+            for c, w in enumerate((nombre, peso, cantidad, logrado)):
+                cuadricula.addWidget(w, i, c)
+            cuadricula.addWidget(barra, i, 4)
+            self.filas_metas[base_.clave] = (nombre, peso, cantidad, logrado, barra)
+        caja.addLayout(cuadricula)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_reportes(self, r: Optional[ResultadoHistorico]) -> QWidget:
+        from metas2027_datos import HISTORICO_MESES
+        marco, caja = _tarjeta()
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(10)
+        cabecera.addWidget(_etiqueta("Reportes por mes del período", "M27TarjetaTitulo"))
+        cabecera.addWidget(_etiqueta("Sí = la Infoplaza subió su reporte ese mes", "M27TarjetaNota"))
+        cabecera.addStretch(1)
+        caja.addLayout(cabecera)
+        tira = QHBoxLayout()
+        tira.setSpacing(8)
+        self.reportes = []
+        for k, (sufijo, _) in enumerate(HISTORICO_MESES):
+            etiqueta_mes = evaluacion.etiqueta_corta(*(int(x) for x in sufijo.split("_")))
+            if r is None:
+                texto, estado = "—", "na"
+            else:
+                texto, estado = ("Sí", "si") if r.reportes[k][1] else ("No", "no")
+            mes = _etiqueta(etiqueta_mes, "M27ReporteMes", Qt.AlignHCenter)
+            chip = _etiqueta(texto, "M27ReporteChip", Qt.AlignHCenter | Qt.AlignVCenter)
+            chip.setProperty("reporte", estado)
+            columna = QVBoxLayout()
+            columna.setSpacing(4)
+            columna.addWidget(mes)
+            columna.addWidget(chip, 0, Qt.AlignHCenter)
+            tira.addLayout(columna, 1)
+            self.reportes.append((mes, chip))
+        caja.addLayout(tira)
+        return marco
+
+    # ----- cuadro final nacional (solo Guerrero) -----
+    def _construir_cuadro_nacional(self) -> QWidget:
+        marco, caja = _tarjeta()
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(10)
+        self.lbl_tabla_titulo = _etiqueta("Cuadro final nacional 2025–2026", "M27TarjetaTitulo")
+        self.chip_congelado = _etiqueta("congelado", "M27ChipCongelado")
+        self.chip_congelado.setProperty("tipo", "congelado")       # con la propiedad gana a la regla «QFrame#M27Tarjeta QLabel» (fondo transparente)
+        cabecera.addWidget(self.lbl_tabla_titulo)
+        cabecera.addWidget(self.chip_congelado)
+        cabecera.addStretch(1)
+        self.combo_regional = QComboBox()
+        self.combo_regional.setFixedHeight(ALTO_CONTROL)
+        self.combo_regional.setMinimumWidth(200)
+        self.combo_regional.addItem(TEXTO_TODAS_REGIONALES, "")
+        for regional in sorted({r.regional for r in self.resultados.values() if r.regional}, key=str.casefold):
+            self.combo_regional.addItem(regional, regional)
+        self.combo_regional.setCurrentIndex(max(self.combo_regional.findData(self._regional), 0))
+        self._regional = self.combo_regional.currentData() or ""
+        self.buscador = QLineEdit()
+        self.buscador.setObjectName("M27Buscador")
+        self.buscador.setPlaceholderText("Buscar Infoplaza o N.º")
+        self.buscador.setClearButtonEnabled(True)
+        self.buscador.setFixedHeight(ALTO_CONTROL)
+        self.buscador.setMinimumWidth(240)
+        self.buscador.setText(self._busqueda)
+        cabecera.addWidget(self.combo_regional)
+        cabecera.addWidget(self.buscador)
+        caja.addLayout(cabecera)
+
+        self.tabla, self.delegado = _nueva_tabla(COLUMNAS_HISTORICO, self.paleta)
+        self.tabla.setMinimumWidth(0)
+        self.tabla.viewport().setCursor(Qt.PointingHandCursor)
+        self.tabla.viewport().installEventFilter(self)
+        self.tabla.entered.connect(self._al_entrar_en_fila)
+        self.tabla.cellClicked.connect(self._al_clic_en_fila)
+        caja.addWidget(self.tabla)
+        self.lbl_sin_resultados = _etiqueta("Sin resultados.", "M27Vacio")
+        caja.addWidget(self.lbl_sin_resultados)
+        pie = QHBoxLayout()
+        self.lbl_hint = _etiqueta("Clic en una fila para ver el resultado de esa Infoplaza.", "M27TarjetaNota")
+        self.lbl_conteo = _etiqueta("", "M27TarjetaNota", Qt.AlignRight | Qt.AlignVCenter)
+        pie.addWidget(self.lbl_hint)
+        pie.addStretch(1)
+        pie.addWidget(self.lbl_conteo)
+        caja.addLayout(pie)
+        self._llenar()
+        self.combo_regional.currentIndexChanged.connect(self._al_filtrar)
+        self.buscador.textChanged.connect(self._al_filtrar)
+        return marco
+
+    def _filtradas(self) -> List[ResultadoHistorico]:
+        """Avance final de mayor a menor, empates por N.º (D4); el filtro regional y la búsqueda (nombre o N.º) se combinan."""
+        texto = self._busqueda.strip().casefold()
+        elegidas = [r for r in self.resultados.values()
+                    if (not self._regional or r.regional == self._regional)
+                    and (not texto or texto in r.nombre.casefold() or texto in str(r.numero))]
+        elegidas.sort(key=lambda r: (-r.avance_decimas, r.numero))
+        return elegidas
+
+    def _llenar(self):
+        """Vuelve a pintar la tabla con el filtro y la búsqueda actuales; el # es la posición tras filtrar."""
+        self.orden = visibles = self._filtradas()
+        tabla = self.tabla
+        tabla.setUpdatesEnabled(False)
+        tabla.clearContents()
+        tabla.setRowCount(len(visibles))
+        self.numeros = []
+        for fila, r in enumerate(visibles):
+            self.numeros.append(r.numero)
+            tabla.setItem(fila, 0, VistaNacional._item(str(fila + 1), apagado=True))
+            tabla.setItem(fila, COL_HIST_NUMERO, VistaNacional._item(str(r.numero), apagado=True))
+            tabla.setItem(fila, COL_HIST_NOMBRE, VistaNacional._item(r.nombre or f"Infoplaza {r.numero}", negrita=True))
+            tabla.setItem(fila, COL_HIST_REGIONAL, VistaNacional._item(r.regional or "—"))
+            tabla.setItem(fila, COL_HIST_PUESTO, VistaNacional._item(f"{r.puesto} de {r.total_regional}", True))
+            tabla.setItem(fila, COL_HIST_AVANCE, VistaNacional._item(f"{decimas_texto(r.avance_decimas)} %", True,
+                                                                     chip=COLORES_BANDA[r.banda]))
+        tabla.setFixedHeight(ALTO_ENCABEZADO + ALTO_FILA * len(visibles) + 2)
+        tabla.setUpdatesEnabled(True)
+        total = len(self.resultados)
+        self.lbl_conteo.setText(f"{len(visibles)} de {total} Infoplaza{'' if total == 1 else 's'}")
+        tabla.setVisible(bool(visibles))
+        self.lbl_sin_resultados.setVisible(not visibles)
+        self._marcar_elegida()
+
+    def celda(self, fila: int, columna: int) -> Tuple[str, Optional[str], Optional[str]]:
+        """(texto, segunda línea, color del chip) de una celda de la tabla; lo que no tiene es None."""
+        item = self.tabla.item(fila, columna)
+        return item.text(), item.data(ROL_SUB) or None, item.data(ROL_CHIP) or None
+
+    def _marcar_elegida(self):
+        self.delegado.fila_elegida = self.numeros.index(self.elegida) if self.elegida in self.numeros else -1
+        self.tabla.viewport().update()
+
+    # ----- interacción -----
+    def seleccionar(self, numero: int):
+        """Muestra arriba el resultado de esa Infoplaza (clic en su fila) y lleva la vista al inicio."""
+        if numero not in self.resultados:
+            return
+        self.elegida = numero
+        self._reconstruir_detalle()
+        self._marcar_elegida()
+        self.verticalScrollBar().setValue(0)
+        self._cb_cambiar(self.elegida, self._regional, self._busqueda)
+
+    def _al_filtrar(self, *_):
+        self._regional = self.combo_regional.currentData() or ""
+        self._busqueda = self.buscador.text()
+        self._llenar()
+        self._cb_cambiar(self.elegida, self._regional, self._busqueda)
+
+    def _al_entrar_en_fila(self, indice):
+        self.delegado.fila_resaltada = indice.row()
+        self.tabla.viewport().update()
+
+    def eventFilter(self, objeto, evento):
+        if self.tabla is not None and objeto is self.tabla.viewport() and evento.type() == QEvent.Leave:
+            self.delegado.fila_resaltada = -1
+            self.tabla.viewport().update()
+        return super().eventFilter(objeto, evento)
+
+    def _al_clic_en_fila(self, fila: int, _columna: int):
+        if 0 <= fila < len(self.numeros):
+            self.seleccionar(self.numeros[fila])
+
+
+# ---------------------------------------------------------------------------
 # Widget principal
 # ---------------------------------------------------------------------------
 class Metas2027Widget(QWidget):
@@ -1899,6 +2339,9 @@ class Metas2027Widget(QWidget):
         self._acu_hasta: Optional[Tuple[int, int]] = None
         self._acu_regional = ""
         self._acu_busqueda = ""
+        self._his_numero: Optional[int] = None       # Infoplaza elegida, filtro regional y búsqueda de «Histórico 2025–2026» (S12)
+        self._his_regional = ""
+        self._his_busqueda = ""
         self._fuentes: Dict[Tuple, _Fuente] = {}
         self._paginas: Dict[str, _PaginaPestana] = {}
         # Precarga de lo nacional con el Modo Guerrero activo (S14): un solo temporizador, sin hilos duplicados.
@@ -2223,6 +2666,12 @@ class Metas2027Widget(QWidget):
         if clave == "mes":
             numero = self._numero_propio()
             return [("infoplaza", numero)] if numero is not None else []
+        if clave == "hist":
+            # El histórico no depende del mes: el Guerrero baja todas las filas; el Dinamizador, solo la suya.
+            if self.modo_guerrero_activo:
+                return [("historico",)]
+            numero = self._numero_propio()
+            return [("historico", numero)] if numero is not None else []
         if clave == "ip":
             fuentes: List[Tuple] = [("catalogo",)]
             if self._infoplaza_sel is not None:
@@ -2235,7 +2684,7 @@ class Metas2027Widget(QWidget):
         # El nombre y la regional del subtítulo del Dinamizador salen del catálogo.
         if not self.modo_guerrero_activo and self._numero_propio() is not None and ("catalogo",) not in fuentes:
             fuentes.append(("catalogo",))
-        return fuentes if self._meses else []
+        return fuentes if (self._meses or clave == "hist") else []
 
     def _cargar_pestana_actual(self, modo: str = "pestana"):
         clave = self.pestana_actual()
@@ -2262,8 +2711,8 @@ class Metas2027Widget(QWidget):
             return modo != "pestana"                         # cambiar de pestaña no reintenta solo un error
         if modo != "refresco":
             return False
-        if llave[0] == "catalogo":
-            return False
+        if llave[0] in ("catalogo", "historico"):
+            return False                                     # el histórico es una copia fija: no caduca ni se vuelve a bajar
         if self._es_propia(llave):
             return True                                      # puede haber ediciones nuevas en el Informe
         return _reloj() - fuente.momento > VIGENCIA_REMOTO
@@ -2297,6 +2746,8 @@ class Metas2027Widget(QWidget):
         if llave[0] == "catalogo":
             return CatalogoThread(parent=self)
         datos = _datos()
+        if llave[0] == "historico":
+            return datos.CargaHistoricoThread(llave[1] if len(llave) > 1 else None, parent=self)
         if llave[0] == "nacional":
             return datos.CargaNacionalThread(self._hoy, parent=self)
         return datos.CargaInfoplazaThread(llave[1], self._hoy, self._locales_de(llave[1]), parent=self)
@@ -2369,7 +2820,16 @@ class Metas2027Widget(QWidget):
         if clave == "hist":
             if not self.modo_guerrero_activo and propio is None:
                 return "vacio", TEXTO_SIN_INFOPLAZA, None
-            return "contenido", "", ContextoVista(**base, infoplaza=None if self.modo_guerrero_activo else self._info(propio))
+            llave = ("historico",) if self.modo_guerrero_activo else ("historico", propio)
+            pendiente = self._estado_de(self._fuentes.get(llave), TEXTO_CARGANDO_HISTORICO)
+            if pendiente:
+                return (*pendiente, None)
+            filas = list(self._fuentes[llave].datos or [])
+            if self.modo_guerrero_activo:
+                return ("contenido", "", ContextoVista(**base, historico=filas)) if filas else ("vacio", TEXTO_HISTORICO_VACIO, None)
+            if not any(_entero(f.get("infoplaza_numero")) == propio for f in filas):
+                return "vacio", TEXTO_SIN_CIERRE, None
+            return "contenido", "", ContextoVista(**base, infoplaza=self._info(propio), historico=filas)
         if not self._meses:
             return "vacio", TEXTO_SIN_INICIO, None
         fuentes = self._fuentes
@@ -2498,7 +2958,14 @@ class Metas2027Widget(QWidget):
         self._acu_regional, self._acu_busqueda = regional or "", busqueda or ""
 
     def _render_historico(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx)
+        """«Histórico 2025–2026» (T9, S12): la elegida, el filtro regional y la búsqueda se recuerdan aquí entre pintados."""
+        return VistaHistorico(ctx, self._his_numero, self._his_regional, self._his_busqueda,
+                              al_cambiar=self._recordar_historico)
+
+    def _recordar_historico(self, numero, regional: str, busqueda: str):
+        """La vista filtra y cambia de Infoplaza sin volver a pintarse (conserva el foco del buscador); aquí solo se guarda."""
+        self._his_numero = _entero(numero)
+        self._his_regional, self._his_busqueda = regional or "", busqueda or ""
 
     def _render_reglas(self, ctx: ContextoVista) -> QWidget:
         return self._marcador(ctx)

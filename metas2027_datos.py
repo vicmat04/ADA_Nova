@@ -27,6 +27,7 @@ Histórico 2025-26 (T3/T9, copia fija en Supabase; solo GET)
 -----------------------------------------------------------
     HISTORICO_TABLA, HISTORICO_METAS, HISTORICO_MESES        constantes del cierre 2025-26
     cargar_historico(manager=None, infoplaza_numero=None)    -> (filas | None, error)
+    CargaHistoricoThread(numero=None, manager=None)          -> QThread; señal datos_listos(filas | None, error)
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -325,3 +326,18 @@ class CargaInfoplazaThread(_CargaThread):
 
     def _cargar(self):
         return cargar_infoplaza(self.numero, self.hoy, self.locales, self.manager)
+
+
+class CargaHistoricoThread(_CargaThread):
+    """Histórico 2025-26 (`cargar_historico`, solo GET) en segundo plano: una Infoplaza (`numero`) o todas (None).
+
+    Una Infoplaza que no estuvo en el cierre entrega la lista vacía (no es un error).
+    """
+
+    def __init__(self, numero: Optional[int] = None, manager=None, parent=None):
+        super().__init__(parent)
+        self.numero = numero
+        self.manager = manager
+
+    def _cargar(self):
+        return cargar_historico(self.manager, self.numero)

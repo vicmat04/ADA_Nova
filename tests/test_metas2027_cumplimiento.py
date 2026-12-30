@@ -527,7 +527,7 @@ class PreservaTest(VistaBase):
 
     def test_las_otras_pestanas_siguen_siendo_marcadores(self):
         w = self.abrir()
-        for clave in ("hist", "reglas"):
+        for clave in ("reglas",):                                        # «Histórico» lo llena T9
             w.seleccionar_pestana(clave)
             self.assertTrue(any("en construcción" in t.lower() for t in textos(w.pagina(clave))), clave)
 

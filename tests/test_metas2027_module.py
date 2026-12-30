@@ -76,9 +76,10 @@ class Metas2027ShellBase(unittest.TestCase):
         self.nacional = hilo_falso("NacionalFalso")
         self.infoplaza = hilo_falso("InfoplazaFalso")
         self.catalogo = hilo_falso("CatalogoFalso")
+        self.historico = hilo_falso("HistoricoFalso")                # T9: histórico 2025-26 (`metas2027_datos.CargaHistoricoThread`)
         self.locales = MagicMock(return_value=LOCAL)
         self.datos = SimpleNamespace(CargaNacionalThread=self.nacional, CargaInfoplazaThread=self.infoplaza,
-                                     registros_locales=self.locales)
+                                     CargaHistoricoThread=self.historico, registros_locales=self.locales)
         self.reloj = Reloj()
         self.hoy = HOY
         for parche in (
@@ -345,22 +346,25 @@ class EstadosDeCargaTest(Metas2027ShellBase):
             self.infoplaza.instancias[0].entregar(REMOTO, "")
         self.assertIs(w.pagina("mes").cuerpo(), cuerpo)
 
-    def test_marcador_visible_mientras_t9_t10_no_llenan_la_vista(self):
+    def test_marcador_visible_mientras_t10_no_llena_la_vista(self):
         w = self.crear()
         w.refrescar()
         self.infoplaza.instancias[0].entregar(REMOTO, "")
-        w.seleccionar_pestana("hist")    # «Mi cumplimiento» (T6) y «Acumulado» (T8) ya las llenan sus tareas
-        textos = [lbl.text() for lbl in w.pagina("hist").findChildren(QLabel)]
+        w.seleccionar_pestana("reglas")  # «Mi cumplimiento» (T6), «Acumulado» (T8) e «Histórico» (T9) ya las llenan sus tareas
+        textos = [lbl.text() for lbl in w.pagina("reglas").findChildren(QLabel)]
         self.assertTrue(any("en construcción" in t.lower() for t in textos), textos)
 
-    def test_historico_y_reglas_son_marcadores_sin_carga(self):
+    def test_reglas_es_un_marcador_sin_carga_y_el_historico_pide_solo_el_suyo(self):
         w = self.crear()
         w.refrescar()
         n = len(self.infoplaza.instancias)
-        for clave in ("hist", "reglas"):
-            w.seleccionar_pestana(clave)
-            self.assertEqual(w.estado_pestana(clave)[0], "contenido")
-        self.assertEqual(len(self.infoplaza.instancias), n)
+        w.seleccionar_pestana("reglas")
+        self.assertEqual(w.estado_pestana("reglas")[0], "contenido")
+        self.assertEqual(self.historico.instancias, [])
+        w.seleccionar_pestana("hist")                                    # T9: lo baja en segundo plano (ver test_metas2027_historico_vista)
+        self.assertEqual(w.estado_pestana("hist")[0], "cargando")
+        self.assertEqual(len(self.historico.instancias), 1)
+        self.assertEqual(len(self.infoplaza.instancias), n)              # sin descargas de Metas 2027 por el histórico
 
     def test_historico_de_un_dinamizador_sin_infoplaza_es_vacio(self):
         w = self.crear(usuario=None)
