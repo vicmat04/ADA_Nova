@@ -61,7 +61,7 @@ Out of scope: Etapa 3 (Desafío: tab «Desafío del mes» `index.html:405-435`, 
 | T8 «Acumulado»: range selectors, KPIs, per-month table (Guerrero national + Dinamizador own Infoplaza, L11) | S11 | worker, test-first | 3192d2e |
 | T9 «Histórico 2025–2026» view (read only) | S12 | worker (after T3) | `bbf56c4` |
 | T10 «Reglas y datos» view | S13 | inline | `8d0342f`, `95cd244` |
-| T11 Export Excel (D11 confirmed) | S10, S11 | worker, test-first | uncommitted |
+| T11 Export Excel (D11 confirmed) | S10, S11 | worker, test-first | `b06cecb` |
 | T12 Verify: untouched «Metas Mensuales»/«Cuadro de Metas»/`metas_*.py` (git diff), Informe + PDF + Exportar Consolidado unchanged, role switching, full suite | S4, S5, S14 | verify (independent) | — |
 | T13 Version bump 4.2.0.0 and docs/novedades (D15) — shared code | S4 | inline | — |
 
