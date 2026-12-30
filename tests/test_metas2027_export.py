@@ -413,6 +413,25 @@ class ExportarNacionalTest(nac.NacionalBase, PruebaConDialogo):
         excel = [c.value for c in hoja_de(ruta)[1][1]]
         self.assertEqual([h for h in excel if not h.endswith(" pts")], tabla)
 
+    def test_el_archivo_del_boton_lleva_formato_con_simbolo_y_las_rayas_de_la_tabla(self):
+        ruta = self.ruta_elegida()
+        v = self.vista(self.abrir())
+        v.btn_exportar.click()
+        hoja = hoja_de(ruta)[1]
+        numericas = 0
+        for r in range(v.tabla.rowCount()):
+            for col_excel in (5, 7, 10, 14):                       # Presenc. %, Virtual %, Activ. %, Total mes
+                celda = hoja.cell(r + 2, col_excel)
+                if es_numero(celda.value):
+                    numericas += 1
+                    self.assertEqual(celda.number_format, FORMATO_PCT, (r, col_excel))
+                else:
+                    self.assertEqual(celda.value, "sin registros")
+            for col_tabla, col_excel in ((6, 9), (8, 12), (9, 13)):      # Formac., Redes, Desafío: pendientes (D12)
+                self.assertEqual(v.celda(r, col_tabla)[0], "—")
+                self.assertEqual(hoja.cell(r + 2, col_excel).value, "—")
+        self.assertGreater(numericas, 0)
+
     def test_exito_avisa_con_la_ruta(self):
         ruta = self.ruta_elegida()
         self.vista(self.abrir()).btn_exportar.click()
@@ -539,6 +558,26 @@ class ExportarAcumuladoTest(acu.AcuBase, PruebaConDialogo):
                 self.assertEqual(valor if isinstance(valor, str) else f"{valor:.1f}%", visible)
             self.assertEqual(f"{hoja.cell(r + 2, 10).value:.1f} %", v.celda(r, 9)[0])
             self.assertEqual(hoja.cell(r + 2, 9).value, v.celda(r, 8)[0])
+
+    def test_el_archivo_del_boton_lleva_formato_con_simbolo_y_las_rayas_de_la_tabla(self):
+        ruta = self.ruta_elegida()
+        v = self.vista(self.abrir())
+        v.btn_exportar.click()
+        hoja = hoja_de(ruta)[1]
+        meses = rayas = 0
+        for r in range(v.tabla.rowCount()):
+            for c in range(4, 8):                                  # una columna por mes del rango
+                valor = hoja.cell(r + 2, c + 1).value
+                if v.celda(r, c)[0] == "—":
+                    rayas += 1
+                    self.assertEqual(valor, "—")
+                else:
+                    meses += 1
+                    self.assertTrue(es_numero(valor))
+                    self.assertEqual(hoja.cell(r + 2, c + 1).number_format, FORMATO_PCT, (r, c))
+            self.assertEqual(hoja.cell(r + 2, 10).number_format, FORMATO_PCT)      # Promedio acumulado
+        self.assertGreater(meses, 0)
+        self.assertGreater(rayas, 0)                               # el caso con «—» sí está en los datos de prueba
 
     def test_cancelar_no_escribe_nada_ni_avisa(self):
         self.cancelar()
