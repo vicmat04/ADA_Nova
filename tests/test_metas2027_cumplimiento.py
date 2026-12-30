@@ -525,11 +525,11 @@ class PreservaTest(VistaBase):
         self.infoplaza.instancias[-1].entregar(REGISTROS, "")
         self.assertEqual(w.estado_pestana("mes")[0], "contenido")
 
-    def test_las_otras_pestanas_siguen_siendo_marcadores(self):
+    def test_las_otras_pestanas_ya_no_son_marcadores(self):
         w = self.abrir()
-        for clave in ("reglas",):                                        # «Histórico» lo llena T9
+        for clave in ("reglas",):                                        # «Histórico» lo llena T9, «Reglas y datos» T10
             w.seleccionar_pestana(clave)
-            self.assertTrue(any("en construcción" in t.lower() for t in textos(w.pagina(clave))), clave)
+            self.assertFalse(any("en construcción" in t.lower() for t in textos(w.pagina(clave))), clave)
 
 
 if __name__ == "__main__":

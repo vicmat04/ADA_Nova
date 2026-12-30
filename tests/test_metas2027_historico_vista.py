@@ -666,7 +666,8 @@ class PreserveTest(HistBase):
         w.seleccionar_pestana("acu")
         self.assertIsInstance(w.pagina("acu").cuerpo(), modulo.VistaAcumulado)
         w.seleccionar_pestana("reglas")
-        self.assertTrue(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("reglas"))))
+        self.assertIsInstance(w.pagina("reglas").cuerpo(), modulo.VistaReglas)               # T10: ya no es un marcador
+        self.assertFalse(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("reglas"))))
 
     def test_mi_cumplimiento_y_su_carga_siguen_igual(self):
         w = self.crear()

@@ -17,7 +17,7 @@ Cómo se enchufan las vistas (T6-T10)
 ------------------------------------
 Cada pestaña tiene un método `_render_*` que recibe un `ContextoVista` y devuelve el `QWidget` que será el
 cuerpo de la pestaña (el cascarón lo coloca, reemplaza el anterior y vuelve a llamarlo al cambiar mes,
-Infoplaza, datos o tema). La de T10 aún devuelve un marcador «en construcción»; T6, T7, T8 y T9 ya están hechas:
+Infoplaza, datos o tema). T6, T7, T8, T9 y T10 ya están hechas (`_marcador` queda como último recurso):
 
     _render_mi_cumplimiento(ctx)      T6 (rol Dinamizador)      ctx.registros = registros de la Infoplaza
     _render_detalle_infoplaza(ctx)    T6 (rol Guerrero)         ídem, de la Infoplaza elegida
@@ -34,7 +34,10 @@ Infoplaza, datos o tema). La de T10 aún devuelve un marcador «en construcción
                                       Guerrero: todas) → `VistaHistorico` (resultado de una Infoplaza + cuadro nacional con
                                       filtro, búsqueda y clic). Se baja una sola vez con `CargaHistoricoThread` (copia fija:
                                       no caduca ni depende del mes).
-    _render_reglas(ctx)               T10
+    _render_reglas(ctx)               T10 (S13)  sin datos ni descargas → `VistaReglas` (solo lectura, igual para los dos roles): tabla
+                                      «Reglas y de dónde sale cada dato», «Quién ve qué», «Reglas de cálculo aplicadas», «Cómo se
+                                      evalúa cada mes» (con las bandas de color) y «De dónde salen los datos»; todo leído de las
+                                      fuentes únicas (`metas2027_reglas`, `metas2027_evaluacion`, `metas2027_datos`) al pintar.
 
 API pública para las vistas: `mes_seleccionado()`, `infoplaza_seleccionada()`, `abrir_detalle_infoplaza(n)`,
 `seleccionar_pestana(clave)`, `claves_pestanas()`, `pestana_actual()`, `estado_pestana(clave)`.
@@ -170,6 +173,19 @@ def hoja_de_estilo(p: Dict[str, str]) -> str:
     {hoja_de_estilo_nacional(p)}
     {hoja_de_estilo_acumulado(p)}
     {hoja_de_estilo_historico(p)}
+    {hoja_de_estilo_reglas(p)}
+    """
+
+
+def hoja_de_estilo_reglas(p: Dict[str, str]) -> str:
+    """Reglas de «Reglas y datos» (T10): cuadrícula de la tabla, viñetas y chip de estado de cada compromiso."""
+    return f"""
+    QWidget#M27Cuadricula {{ background: transparent; }}
+    QLabel#M27Vineta {{ color: {p['texto']}; font-size: 14px; background: transparent; }}
+    QLabel#M27ChipEstado[estado="ok"] {{ color: #ffffff; background: {COLORES_BANDA['verde']}; border-radius: 9px;
+        padding: 3px 12px; font-size: 13px; font-weight: bold; }}
+    QLabel#M27ChipEstado[estado="pendiente"] {{ color: {p['aviso']}; background: {p['aviso_fondo']};
+        border: 1px solid {p['aviso_borde']}; border-radius: 9px; padding: 2px 11px; font-size: 13px; font-weight: 600; }}
     """
 
 
@@ -2315,6 +2331,281 @@ class VistaHistorico(QScrollArea):
 
 
 # ---------------------------------------------------------------------------
+# «Reglas y datos» (T10, S13)
+# ---------------------------------------------------------------------------
+ENCABEZADOS_REGLAS = ("Compromiso", "Valor", "Meta", "Cómo suma puntos", "De dónde sale", "Estado")
+# Orden de las filas = el del mockup (`index.html:458-463`) / PROPUESTA §2; una clave nueva en las fuentes va al final.
+ORDEN_FILAS_REGLAS = ("capacitaciones", "virtuales", "formacion", "actividades", "redes", "desafio")
+# Pestaña del Informe de donde sale cada compromiso (mockup `:458-461`).
+ORIGEN_INFORME = {"capacitaciones": "Informe → I. Capacitaciones", "virtuales": "Informe → Cursos Virtuales",
+                  "actividades": "Informe → II. Actividades"}
+QUIEN_VE_QUE = (        # mockup `:468-472`, sin las filas del Desafío (fuera de esta etapa)
+    ("", "Dinamizador", "Guerrero / Facilitador"),
+    ("Su Infoplaza, mes a mes", "✔", "✔ (cualquiera)"),
+    ("Ranking y promedios nacionales", "—", "✔"),
+    ("Acumulado por rango de meses", "✔ (el suyo)", "✔ (todas)"),
+    ("Histórico 2025–2026", "✔ (el suyo)", "✔ (todos)"),
+)
+BLOQUE_CAPACITACIONES, BLOQUE_ACTIVIDADES = 70, 30      # S13 / mockup `:464`: reparto del 100 % con los cinco compromisos
+GUION = "—"
+_DINAMIZADOR, _ALIADA = "Dinamizador", "Institución aliada"
+_USUARIO_VIRTUAL = "Usuario de la Infoplaza"
+
+
+def _periodo_inicio_texto() -> str:
+    """«septiembre 2026»: el primer mes que se evalúa, tal como lo fija `metas2027_reglas`."""
+    return f"{reglas.MESES[reglas.INICIO_MES - 1].lower()} {reglas.INICIO_ANIO}"
+
+
+def _numero_texto(valor: float) -> str:
+    return f"{valor:g}"
+
+
+def como_suma_puntos(clave: str) -> str:
+    """«Cómo suma puntos» de un compromiso, con los puntos que de verdad da cada `puntos_*` de `metas2027_reglas`.
+
+    Se prueba la función con un registro de cada tramo (categoría, horas, quien) y se lee el puntaje que devuelve: si
+    cambia la regla, cambia el texto. Los tramos de horas (1 h, 2 h, 3 h o más; hasta 10, hasta 50, más de 50) son los
+    del mockup (`index.html:458-461`).
+    """
+    tecnologia = sorted(reglas.CATEGORIAS_TECNOLOGIA)[0]
+    otra = "Otras"
+    if clave == "capacitaciones":
+        f = reglas.puntos_capacitacion
+        categoria = (f(tecnologia, 1, None).categoria, f(otra, 1, None).categoria)
+        duracion = [f(otra, h, None).duracion for h in (1, 2, 3)]
+        quien = (f(otra, 1, _ALIADA).quien, f(otra, 1, _DINAMIZADOR).quien)
+        return (f"Categoría (Tecnología e IA o Tecnología {categoria[0]} · otras {categoria[1]}) + "
+                f"Duración (1h {duracion[0]} · 2h {duracion[1]} · 3h+ {duracion[2]}) + "
+                f"Imparte (aliada {quien[0]} · Dinamizador {quien[1]})")
+    if clave == "virtuales":
+        f = reglas.puntos_curso_virtual
+        categoria = (f(tecnologia, 1, None).categoria, f(otra, 1, None).categoria)
+        duracion = [f(otra, h, None).duracion for h in (1, 11, 51)]
+        quien = (f(otra, 1, _USUARIO_VIRTUAL).quien, f(otra, 1, _DINAMIZADOR).quien)
+        return (f"Categoría (Tecnología e IA o Tecnología {categoria[0]} · otras {categoria[1]}) + "
+                f"Duración (1–10h {duracion[0]} · más de 10 a 50h {duracion[1]} · más de 50h {duracion[2]}) + "
+                f"Participante (usuario {quien[0]} · Dinamizador {quien[1]})")
+    f = reglas.puntos_actividad
+    duracion = [f(h, None).duracion for h in (1, 2, 3)]
+    quien = (f(1, _ALIADA).quien, f(1, _DINAMIZADOR).quien)
+    return (f"Categoría (siempre {f(1, None).categoria}) + "
+            f"Duración (1h {duracion[0]} · 2h {duracion[1]} · 3h+ {duracion[2]}) + "
+            f"Responsable (aliada {quien[0]} · Dinamizador {quien[1]})")
+
+
+class VistaReglas(QScrollArea):
+    """Cuerpo de «Reglas y datos» (S13, solo lectura, igual para el Dinamizador y el Modo Guerrero).
+
+    No accede a datos ni a la nube y no pide ninguna descarga: todo se lee de las fuentes únicas en el momento de
+    pintar (nada se copia a mano): compromisos, metas y valores de `metas2027_reglas.COMPROMISOS`; puntos por registro
+    de las funciones `puntos_*` (ver `como_suma_puntos`); pendientes, bandas de color y aviso del máximo de
+    `metas2027_evaluacion`; tablas de `metas2027_datos` (`TABLAS_METAS2027` de los compromisos y `HISTORICO_TABLA`).
+    Los textos que no son un valor de esas fuentes son los de S13 / el mockup (`index.html:456-482`).
+    """
+
+    def __init__(self, ctx: "ContextoVista", parent=None):
+        super().__init__(parent)
+        self.setObjectName("M27Scroll")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.oscuro = ctx.oscuro
+        self.paleta = ctx.paleta
+        # Atributos que las pruebas y las capturas leen
+        self.encabezados: List[str] = list(ENCABEZADOS_REGLAS)
+        self.filas: Dict[str, Tuple[QLabel, ...]] = {}
+        self.quien_ve: List[List[str]] = [list(f) for f in QUIEN_VE_QUE]
+        self.lbl_reglas_calculo: List[QLabel] = []
+        self.lbl_reglas_meses: List[QLabel] = []
+        self.chips_banda: Dict[str, QLabel] = {}
+        self.fuentes: Dict[str, Tuple[QLabel, QLabel]] = {}
+
+        interior = QWidget()
+        interior.setObjectName("M27ScrollInterior")
+        raiz = QVBoxLayout(interior)
+        raiz.setContentsMargins(14, 14, 14, 14)
+        raiz.setSpacing(12)
+        self.lbl_nota = _etiqueta(
+            f"Se evalúa mes a mes desde {_periodo_inicio_texto()}. Cada mes es independiente y vale 100 %: "
+            f"Capacitaciones {BLOQUE_CAPACITACIONES} % + Actividades {BLOQUE_ACTIVIDADES} %. "
+            "Al iniciar un mes los puntos vuelven a cero.", "M27NotaInfo", ajustar=True)
+        self.lbl_aviso_maximo = _etiqueta(evaluacion.AVISO_MAXIMO, "M27Aviso", ajustar=True)   # va en «Cómo se evalúa cada mes»
+        raiz.addWidget(self.lbl_nota)
+        raiz.addWidget(self._construir_tabla())
+        cuadricula = QGridLayout()
+        cuadricula.setHorizontalSpacing(12)
+        cuadricula.setVerticalSpacing(12)
+        cuadricula.setColumnStretch(0, 1)
+        cuadricula.setColumnStretch(1, 1)
+        cuadricula.addWidget(self._construir_quien_ve(), 0, 0)
+        cuadricula.addWidget(self._construir_calculo(), 0, 1)
+        cuadricula.addWidget(self._construir_meses(), 1, 0)
+        cuadricula.addWidget(self._construir_datos(), 1, 1)
+        raiz.addLayout(cuadricula)
+        raiz.addStretch(1)
+        self.setWidget(interior)
+        self.viewport().setAutoFillBackground(False)
+
+    # ----- piezas -----
+    @staticmethod
+    def _vinetas(caja: QVBoxLayout, textos: Sequence[str]) -> List[QLabel]:
+        etiquetas = []
+        for texto in textos:
+            fila = QHBoxLayout()
+            fila.setSpacing(8)
+            fila.addWidget(_etiqueta("•", "M27Vineta", Qt.AlignLeft | Qt.AlignTop), 0, Qt.AlignTop)
+            lbl = _etiqueta(texto, "M27Vineta", Qt.AlignLeft | Qt.AlignTop, ajustar=True)
+            fila.addWidget(lbl, 1)
+            caja.addLayout(fila)
+            etiquetas.append(lbl)
+        return etiquetas
+
+    @staticmethod
+    def _separador() -> QFrame:
+        linea = QFrame()
+        linea.setObjectName("M27Linea")
+        return linea
+
+    def _construir_tabla(self) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_titulo_tabla = _etiqueta("Reglas y de dónde sale cada dato", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_titulo_tabla)
+        contenedor = QWidget()
+        contenedor.setObjectName("M27Cuadricula")
+        rejilla = QGridLayout(contenedor)
+        rejilla.setContentsMargins(0, 0, 0, 0)
+        rejilla.setHorizontalSpacing(14)
+        rejilla.setVerticalSpacing(8)
+        for c, estiramiento in enumerate((3, 1, 1, 8, 4, 3)):
+            rejilla.setColumnStretch(c, estiramiento)
+        for c, texto in enumerate(self.encabezados):
+            rejilla.addWidget(_etiqueta(texto, "M27Encabezado"), 0, c)
+        pendientes = {p.clave: p for p in evaluacion.PENDIENTES}
+        claves = list(reglas.COMPROMISOS) + list(pendientes)
+        orden = [k for k in ORDEN_FILAS_REGLAS if k in claves] + [k for k in claves if k not in ORDEN_FILAS_REGLAS]
+        for i, clave in enumerate(orden):
+            r = 1 + 2 * i
+            rejilla.addWidget(self._separador(), r, 0, 1, len(self.encabezados))
+            if clave in reglas.COMPROMISOS:
+                comp = reglas.COMPROMISOS[clave]
+                celdas = [comp.nombre, f"{comp.valor} %", f"{comp.meta} pts", como_suma_puntos(clave),
+                          ORIGEN_INFORME.get(clave, GUION), "Automático"]
+                estado = "ok"
+            else:
+                p = pendientes[clave]
+                celdas = [p.nombre, GUION, GUION, GUION, GUION, p.texto]
+                estado = "pendiente"
+            etiquetas = []
+            for c, texto in enumerate(celdas):
+                if c == 5:
+                    lbl = _etiqueta(texto, "M27ChipEstado", Qt.AlignLeft | Qt.AlignVCenter)
+                    lbl.setProperty("estado", estado)
+                    rejilla.addWidget(lbl, r + 1, c, Qt.AlignLeft | Qt.AlignVCenter)
+                else:
+                    lbl = _etiqueta(texto, "M27CeldaPuntos" if c == 0 else "M27Celda", Qt.AlignLeft | Qt.AlignVCenter,
+                                    ajustar=True)
+                    rejilla.addWidget(lbl, r + 1, c)
+                etiquetas.append(lbl)
+            self.filas[clave] = tuple(etiquetas)
+        caja.addWidget(contenedor)
+        return marco
+
+    def _construir_quien_ve(self) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_titulo_quien = _etiqueta("Quién ve qué", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_titulo_quien)
+        contenedor = QWidget()
+        contenedor.setObjectName("M27Cuadricula")
+        rejilla = QGridLayout(contenedor)
+        rejilla.setContentsMargins(0, 0, 0, 0)
+        rejilla.setHorizontalSpacing(14)
+        rejilla.setVerticalSpacing(7)
+        rejilla.setColumnStretch(0, 3)
+        rejilla.setColumnStretch(1, 2)
+        rejilla.setColumnStretch(2, 2)
+        for r, fila in enumerate(self.quien_ve):
+            for c, texto in enumerate(fila):
+                nombre = "M27Encabezado" if r == 0 else "M27Celda"
+                rejilla.addWidget(_etiqueta(texto, nombre, Qt.AlignLeft | Qt.AlignVCenter, ajustar=True), r, c)
+        caja.addWidget(contenedor)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_calculo(self) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_titulo_calculo = _etiqueta("Reglas de cálculo aplicadas", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_titulo_calculo)
+        primero = next(iter(reglas.COMPROMISOS.values()))
+        textos = [
+            f"El porcentaje es proporcional a los puntos ({_numero_texto(primero.meta / 2)} de {primero.meta} pts = 50 % "
+            "del compromiso). Al pasar la meta sigue en 100 % y se muestran igual los puntos acumulados.",
+            "Los porcentajes se muestran con un decimal (7.5 % en lugar de 8 %).",
+            f"La duración se escribe en horas y no puede ser menor a {reglas.HORAS_MINIMAS}.",
+            f"Participantes: sin mínimo exigido; el campo trae {reglas.PARTICIPANTES_POR_DEFECTO} por defecto.",
+            "El acumulado de un rango es el promedio de sus meses.",
+        ]
+        self.lbl_reglas_calculo = self._vinetas(caja, textos)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_meses(self) -> QWidget:
+        marco, caja = _tarjeta()
+        self.lbl_titulo_meses = _etiqueta("Cómo se evalúa cada mes", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_titulo_meses)
+        textos = [
+            f"Se evalúa desde {_periodo_inicio_texto()}, mes a mes, sin fecha de cierre.",
+            "Un mes sin registros cuenta como 0 %.",
+            "Los meses que aún no inician no se cuentan.",
+            "Los registros sin mes no suman.",
+        ]
+        self.lbl_reglas_meses = self._vinetas(caja, textos)
+        caja.addSpacing(4)
+        caja.addWidget(_etiqueta("Colores del total del mes", "M27Encabezado"))
+        fila = QHBoxLayout()
+        fila.setSpacing(8)
+        simbolos = (("verde", "Verde ≥", evaluacion.UMBRAL_VERDE), ("ambar", "Ámbar ≥", evaluacion.UMBRAL_AMBAR),
+                    ("rojo", "Rojo <", evaluacion.UMBRAL_AMBAR))
+        for banda, prefijo, umbral in simbolos:
+            chip = _etiqueta(f"{prefijo} {umbral:.1f} %", "M27ChipBanda", Qt.AlignCenter)
+            chip.setStyleSheet(f"background: {COLORES_BANDA[banda]}; color: #0f172a; border-radius: 9px; "
+                               "padding: 3px 12px; font-size: 13px; font-weight: bold;")
+            fila.addWidget(chip)
+            self.chips_banda[banda] = chip
+        fila.addStretch(1)
+        caja.addLayout(fila)
+        caja.addWidget(self.lbl_aviso_maximo)
+        caja.addStretch(1)
+        return marco
+
+    def _construir_datos(self) -> QWidget:
+        import metas2027_datos as datos          # reexporta TABLAS_METAS2027 (el módulo de la nube no se importa aquí: M27 es ligero)
+        marco, caja = _tarjeta()
+        self.lbl_titulo_datos = _etiqueta("De dónde salen los datos", "M27TarjetaTitulo")
+        caja.addWidget(self.lbl_titulo_datos)
+        rejilla = QGridLayout()
+        rejilla.setHorizontalSpacing(14)
+        rejilla.setVerticalSpacing(8)
+        rejilla.setColumnStretch(0, 1)
+        rejilla.setColumnStretch(1, 2)
+        filas = [(clave, reglas.COMPROMISOS[clave].nombre, f"Supabase · {datos.TABLAS_METAS2027.get(clave, GUION)}")
+                 for clave in reglas.COMPROMISOS]
+        meses = datos.HISTORICO_MESES
+        periodo = " – ".join(evaluacion.etiqueta_corta(*(int(x) for x in meses[i][0].split("_"))) for i in (0, -1))
+        filas.append(("historico", f"{TITULOS_PESTANA['hist']} ({periodo})",
+                      f"Supabase · {datos.HISTORICO_TABLA} · copia fija, solo lectura"))
+        for r, (clave, nombre, destino) in enumerate(filas):
+            lbl_nombre = _etiqueta(nombre, "M27CeldaPuntos", ajustar=True)
+            lbl_destino = _etiqueta(destino, "M27Celda", ajustar=True)
+            rejilla.addWidget(lbl_nombre, r, 0)
+            rejilla.addWidget(lbl_destino, r, 1)
+            self.fuentes[clave] = (lbl_nombre, lbl_destino)
+        caja.addLayout(rejilla)
+        caja.addStretch(1)
+        return marco
+
+
+# ---------------------------------------------------------------------------
 # Widget principal
 # ---------------------------------------------------------------------------
 class Metas2027Widget(QWidget):
@@ -2968,4 +3259,5 @@ class Metas2027Widget(QWidget):
         self._his_regional, self._his_busqueda = regional or "", busqueda or ""
 
     def _render_reglas(self, ctx: ContextoVista) -> QWidget:
-        return self._marcador(ctx)
+        """«Reglas y datos» (T10, S13): solo lectura, sin datos propios ni descargas; igual para los dos roles."""
+        return VistaReglas(ctx)

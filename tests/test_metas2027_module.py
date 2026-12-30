@@ -346,15 +346,17 @@ class EstadosDeCargaTest(Metas2027ShellBase):
             self.infoplaza.instancias[0].entregar(REMOTO, "")
         self.assertIs(w.pagina("mes").cuerpo(), cuerpo)
 
-    def test_marcador_visible_mientras_t10_no_llena_la_vista(self):
-        w = self.crear()
-        w.refrescar()
-        self.infoplaza.instancias[0].entregar(REMOTO, "")
-        w.seleccionar_pestana("reglas")  # «Mi cumplimiento» (T6), «Acumulado» (T8) e «Histórico» (T9) ya las llenan sus tareas
-        textos = [lbl.text() for lbl in w.pagina("reglas").findChildren(QLabel)]
-        self.assertTrue(any("en construcción" in t.lower() for t in textos), textos)
+    def test_ya_no_queda_ningun_marcador_en_construccion(self):
+        """T10 llena la última pestaña pendiente: ninguna pestaña de ningún rol muestra «en construcción»."""
+        for guerrero in (False, True):
+            w = self.crear(guerrero=guerrero)
+            w.refrescar()
+            w.seleccionar_pestana("reglas")
+            textos = [lbl.text() for lbl in w.pagina("reglas").findChildren(QLabel)]
+            self.assertFalse(any("en construcción" in t.lower() for t in textos), textos)
+            self.assertEqual(type(w.pagina("reglas").cuerpo()).__name__, "VistaReglas")
 
-    def test_reglas_es_un_marcador_sin_carga_y_el_historico_pide_solo_el_suyo(self):
+    def test_reglas_no_carga_nada_y_el_historico_pide_solo_el_suyo(self):
         w = self.crear()
         w.refrescar()
         n = len(self.infoplaza.instancias)

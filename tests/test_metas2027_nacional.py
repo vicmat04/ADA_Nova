@@ -594,8 +594,8 @@ class PreserveTest(NacionalBase):
     def test_las_otras_pestanas_guerrero_siguen_como_antes(self):
         w = self.abrir()
         self.assertEqual(self.nombres(w), base.GUERRERO)
-        w.seleccionar_pestana("reglas")                                  # «Acumulado» (T8) e «Histórico» (T9) ya los llenan sus tareas
-        self.assertTrue(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("reglas"))))
+        w.seleccionar_pestana("reglas")                                  # «Acumulado» (T8), «Histórico» (T9) y «Reglas y datos» (T10) ya están llenos
+        self.assertFalse(any("en construcción" in t.lower() for t in cumpl.textos(w.pagina("reglas"))))
         self.assertEqual(w.estado_pestana("nac")[0], "contenido")
 
     def test_el_dinamizador_no_ve_la_vista_nacional(self):
