@@ -11,6 +11,8 @@ import os
 import sys
 import re
 import tempfile
+import time
+import traceback
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import ceil, floor
@@ -382,6 +384,123 @@ class InformeCuatrimestralTiraMesesThread(QThread):
         except Exception as e:
             datos, error = None, str(e) or e.__class__.__name__
         self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, datos, error)
+
+
+_SIN_PRECALCULAR = object()   # «nadie calculó aún las visitas»: se leen de SQLite como siempre
+
+# Los hilos de refresco no son hijos del widget: si el widget se destruye con la descarga en curso, el QThread
+# sigue vivo (en este conjunto) hasta terminar; destruir un QThread que corre aborta el proceso.
+_HILOS_REFRESCO_VIVOS = set()
+
+
+def _liberar_hilo_refresco(hilo):
+    _HILOS_REFRESCO_VIVOS.discard(hilo)
+    hilo.deleteLater()
+
+
+def traer_datos_informe(infoplaza_id, anio: int, cuatrimestre: int, forzar_nube: bool, info_actual) -> Dict[str, Any]:
+    """Toda la E/S (Supabase + SQLite) que necesita cargar un informe; no toca ningún widget.
+
+    Corre en el hilo de la interfaz (`cargar_informe_actual`) o en `InformeCuatrimestralRefreshThread`
+    (`refresh_infoplaza`). Devuelve lo que el widget aplica: `data_local` (cabecera y tablas), `sin_conexion`
+    (la descarga falló: se usan los datos locales), `info_maestra` (catálogo de la Infoplaza) y `pc_previo`.
+    """
+    data_local: Dict[str, Any] = {}
+    sin_conexion = False
+    if forzar_nube:
+        data_cloud = None
+        err_cloud = None
+        try:
+            num = int(infoplaza_id)
+            data_cloud, err_cloud = supabase_manager.pull_informe_full(
+                infoplaza_numero=num, anio=anio, cuatrimestre=cuatrimestre)
+        except Exception as e_net:
+            err_cloud = str(e_net)
+
+        if data_cloud and not err_cloud:
+            c_hdr = data_cloud.get('header') or {}
+            c_caps = data_cloud.get('capacitaciones', [])
+            c_srvs = data_cloud.get('servicios', [])
+            c_acts = data_cloud.get('otras_actividades', [])
+            c_cvs = data_cloud.get('cursos_virtuales')
+
+            # Limpiar e insertar en SQLite local ÚNICAMENTE lo descargado de Supabase
+            db.save_informe_cuatrimestral_local(
+                infoplaza_id=infoplaza_id, anio=anio, cuatrimestre=cuatrimestre,
+                header_data=c_hdr, capacitaciones=c_caps, servicios=c_srvs,
+                otras_actividades=c_acts, cursos_virtuales=c_cvs
+            )
+            data_local = {
+                "header": c_hdr,
+                "capacitaciones": c_caps,
+                "servicios": c_srvs,
+                "otras_actividades": c_acts,
+                "cursos_virtuales": c_cvs or []
+            }
+        else:
+            # MODO OFFLINE: sin conexión a Supabase, usar datos locales
+            # NOTA: NO se borra el cache local — contiene los datos de Access
+            sin_conexion = True
+            data_local = db.get_informe_cuatrimestral_local(
+                infoplaza_id=infoplaza_id, anio=anio, cuatrimestre=cuatrimestre)
+    else:
+        data_local = db.get_informe_cuatrimestral_local(
+            infoplaza_id=infoplaza_id, anio=anio, cuatrimestre=cuatrimestre)
+
+    header = data_local.get('header')
+
+    # Catálogo Maestro de la Infoplaza (Supabase) si aún no se tiene
+    info_maestra = info_actual
+    if not info_maestra and infoplaza_id:
+        try:
+            info_maestra, _ = supabase_manager.get_infoplaza(int(infoplaza_id))
+        except Exception:
+            pass
+
+    # PC del período: si este período aún no tiene su número propio, el último real de un período anterior
+    pc_previo = None
+    if not (header and header.get('cant_computadoras')):
+        try:
+            pc_previo = supabase_manager.get_ultimo_pc_registrado(int(infoplaza_id), anio, cuatrimestre)
+        except Exception:
+            pc_previo = None
+
+    return {"data_local": data_local, "sin_conexion": sin_conexion,
+            "info_maestra": info_maestra, "pc_previo": pc_previo}
+
+
+class InformeCuatrimestralRefreshThread(QThread):
+    """Hace en segundo plano la E/S de `refresh_infoplaza`: Infoplaza del catálogo + informe (nube o local).
+
+    El resultado se aplica en el hilo de la interfaz (señal `datos_listos`); este hilo no toca widgets.
+    """
+    datos_listos = pyqtSignal(str, int, int, object)  # infoplaza, año, cuatrimestre, resultado (dict)
+
+    def __init__(self, infoplaza_id: str, anio: int, cuatrimestre: int, parent=None, visitas=None):
+        super().__init__(parent)
+        self.infoplaza_id = infoplaza_id
+        self.anio = anio
+        self.cuatrimestre = cuatrimestre
+        # función(año) -> DataFrame de visitas | None (SQLite + pandas); se calcula aquí y no en el hilo de la UI
+        self.visitas = visitas
+
+    def run(self):
+        try:
+            info = None
+            try:
+                encontrada, err = supabase_manager.get_infoplaza(int(self.infoplaza_id))
+                if encontrada and not err:
+                    info = encontrada
+            except Exception:
+                pass
+            resultado = traer_datos_informe(self.infoplaza_id, self.anio, self.cuatrimestre, True, info)
+            resultado["info"] = info
+            if self.visitas is not None:
+                resultado["df_visitas"] = self.visitas(self.anio)
+        except Exception as e:
+            traceback.print_exc()
+            resultado = {"error": str(e) or e.__class__.__name__}
+        self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, resultado)
 
 
 # ---------------------------------------------------------------------------
@@ -2220,6 +2339,11 @@ class InformeCuatrimestralWidget(QWidget):
         self._tira_cache = {}       # (infoplaza, anio, cuatrimestre) -> {clave de tira: registros}
         self._tira_pendientes = set()
         self._tira_hilos = []
+        # refresh_infoplaza en segundo plano: hilos vivos, uno en curso y «pedido repetido» (gana el último)
+        self._refresco_hilos = []
+        self._refresco_activo = False
+        self._refresco_repetir = False
+        self._visitas_precalculadas = _SIN_PRECALCULAR
         self._chips = {}            # clave de pestaña -> línea «Filtrado por…  ✕ Mostrar todos»
         self._filtros = {clave: None for clave in CLAVES_PESTANA}   # None | ("mes", año, mes) | FILTRO_INCOMPLETOS
 
@@ -4311,12 +4435,93 @@ class InformeCuatrimestralWidget(QWidget):
         """
         Llamado desde ADA_Nova._on_user_loaded cuando el hilo de Access termina
         o cuando la BD activa cambia. Resetea la UI a blanco y fuerza la descarga desde Supabase (testigo) y Access.
+
+        La descarga corre en un QThread (`InformeCuatrimestralRefreshThread`): esta llamada vuelve enseguida y el
+        resultado se aplica en el hilo de la interfaz. Si ya hay un refresco en curso, el último pedido gana.
         """
+        if self._refresco_activo:
+            self._refresco_repetir = True
+            return
+        self._iniciar_refresco()
+
+    def _iniciar_refresco(self):
         self.infoplaza_id = None
         self.infoplaza_info = {}
-        self.cargar_datos_infoplaza(force_cloud_pull=True)
+        self._resolver_infoplaza_id()
 
-    def cargar_datos_infoplaza(self, force_cloud_pull: bool = False):
+        if not self.infoplaza_id:
+            self.actualizar_encabezado_titulo()
+            self._limpiar_interfaz_completa()
+            return
+
+        # al dejar la página en blanco, spin_pcs -> on_pcs_changed recalcularía el rendimiento: no hay nada que
+        # leer todavía (las visitas llegan con el resultado), así que no se relee SQLite en la interfaz
+        self._visitas_precalculadas = None
+        try:
+            self._preparar_carga_informe()
+        finally:
+            self._visitas_precalculadas = _SIN_PRECALCULAR
+        self.actualizar_encabezado_titulo()
+        if hasattr(self, 'lbl_infoplaza_info'):
+            self.lbl_infoplaza_info.setText("(Cargando informe…)")
+            self.lbl_infoplaza_info.setVisible(True)
+
+        hilo = InformeCuatrimestralRefreshThread(
+            str(self.infoplaza_id), self.current_anio, self.current_cuatrimestre,
+            visitas=self._obtener_dataframe_visitas)
+        _HILOS_REFRESCO_VIVOS.add(hilo)
+        hilo.datos_listos.connect(self._on_refresco_listo)
+        hilo.finished.connect(self._on_refresco_hilo_terminado_de(hilo))
+        hilo.finished.connect(lambda h=hilo: _liberar_hilo_refresco(h))
+        self._refresco_activo = True
+        self._refresco_hilos.append(hilo)
+        hilo.start()
+
+    def _on_refresco_listo(self, infoplaza: str, anio: int, cuatrimestre: int, resultado):
+        """Aplica en el hilo de la interfaz lo que trajo el hilo; un resultado viejo se descarta y se vuelve a pedir."""
+        self._refresco_activo = False
+        repetir, self._refresco_repetir = self._refresco_repetir, False
+        vigente = (not repetir and str(self.infoplaza_id or "") == infoplaza
+                   and (self.current_anio, self.current_cuatrimestre) == (anio, cuatrimestre))
+        if not vigente:
+            # otro pedido (u otro período) llegó mientras tanto: el último gana
+            self._iniciar_refresco()
+            return
+        try:
+            if resultado.get("error"):
+                print(f"[INFORME_REFRESH_WARN] Error cargando el informe en segundo plano: {resultado['error']}")
+                return
+            if resultado.get("info"):
+                self.infoplaza_info = resultado["info"]
+            self.actualizar_encabezado_titulo()
+            self._aplicar_datos_informe(resultado)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            # LIBERAR BANDERA DE BLOQUEO DE SUBIDAS
+            self._is_pulling_from_cloud = False
+
+    def _on_refresco_hilo_terminado_de(self, hilo):
+        def terminado():
+            if hilo in self._refresco_hilos:
+                self._refresco_hilos.remove(hilo)
+        return terminado
+
+    def esperar_refresco(self, timeout_ms: int = 30000) -> bool:
+        """Espera (procesando eventos) a que no quede ningún refresco en curso; True si terminó a tiempo.
+
+        Sirve para cerrar ordenadamente y para las pruebas: un QThread no puede destruirse mientras corre.
+        """
+        limite = time.monotonic() + timeout_ms / 1000.0
+        while self._refresco_activo or self._refresco_hilos:
+            for hilo in list(self._refresco_hilos):
+                hilo.wait(20)
+            QApplication.processEvents()
+            if time.monotonic() > limite:
+                return False
+        return True
+
+    def _resolver_infoplaza_id(self):
         """
         Extrae el número de Infoplaza usando la misma jerarquía que el Dashboard:
           1. current_username (ya resuelto por ADA_Nova desde Access)
@@ -4350,7 +4555,11 @@ class InformeCuatrimestralWidget(QWidget):
             self.infoplaza_id = None
 
         self.actualizar_combo_meses()
-        
+
+    def cargar_datos_infoplaza(self, force_cloud_pull: bool = False):
+        """Carga síncrona (en el hilo de la interfaz): resuelve la Infoplaza, su catálogo y el informe actual."""
+        self._resolver_infoplaza_id()
+
         if not self.infoplaza_id:
             self.actualizar_encabezado_titulo()
             self._limpiar_interfaz_completa()
@@ -4367,11 +4576,8 @@ class InformeCuatrimestralWidget(QWidget):
         self.actualizar_encabezado_titulo()
         self.cargar_informe_actual(force_cloud_pull=force_cloud_pull)
 
-    def cargar_informe_actual(self, force_cloud_pull: bool = False):
-        """Carga datos desde Supabase (si force_cloud_pull=True por cambio de BD) o desde SQLite local."""
-        if not self.infoplaza_id:
-            return
-
+    def _preparar_carga_informe(self):
+        """Antes de cargar un informe: bloquea las subidas a Supabase, envía lo pendiente y deja la UI en blanco."""
         # 1. BLOQUEAR ABSOLUTAMENTE CUALQUIER PUSH A SUPABASE MIENTRAS DURE LA DESCARGA/CONMUTACIÓN
         self._is_pulling_from_cloud = True
         # Una edición aún no enviada se sube ahora a SU período antes de cambiar de informe
@@ -4380,150 +4586,107 @@ class InformeCuatrimestralWidget(QWidget):
             self._ejecutar_sincronizacion_background()
         self._limpiar_interfaz_completa()
 
+    def cargar_informe_actual(self, force_cloud_pull: bool = False):
+        """Carga datos desde Supabase (si force_cloud_pull=True por cambio de BD) o desde SQLite local."""
+        if not self.infoplaza_id:
+            return
+
+        self._preparar_carga_informe()
+
         try:
-            data_local = {}
-
-            if force_cloud_pull:
-                data_cloud = None
-                err_cloud = None
-                try:
-                    num = int(self.infoplaza_id)
-                    data_cloud, err_cloud = supabase_manager.pull_informe_full(
-                        infoplaza_numero=num,
-                        anio=self.current_anio,
-                        cuatrimestre=self.current_cuatrimestre
-                    )
-                except Exception as e_net:
-                    err_cloud = str(e_net)
-
-                if data_cloud and not err_cloud:
-                    c_hdr = data_cloud.get('header') or {}
-                    c_caps = data_cloud.get('capacitaciones', [])
-                    c_srvs = data_cloud.get('servicios', [])
-                    c_acts = data_cloud.get('otras_actividades', [])
-                    c_cvs = data_cloud.get('cursos_virtuales')
-
-                    # Limpiar e insertar en SQLite local ÚNICAMENTE lo descargado de Supabase
-                    db.save_informe_cuatrimestral_local(
-                        infoplaza_id=self.infoplaza_id,
-                        anio=self.current_anio,
-                        cuatrimestre=self.current_cuatrimestre,
-                        header_data=c_hdr,
-                        capacitaciones=c_caps,
-                        servicios=c_srvs,
-                        otras_actividades=c_acts,
-                        cursos_virtuales=c_cvs
-                    )
-                    data_local = {
-                        "header": c_hdr,
-                        "capacitaciones": c_caps,
-                        "servicios": c_srvs,
-                        "otras_actividades": c_acts,
-                        "cursos_virtuales": c_cvs or []
-                    }
-                else:
-                    # MODO OFFLINE: sin conexión a Supabase, usar datos locales
-                    # Notificar al usuario solo UNA vez por sesión (evitar dialog duplicado)
-                    if not getattr(self, '_offline_notificado', False):
-                        self._offline_notificado = True
-                        QMessageBox.information(
-                            self,
-                            "Modo Sin Conexión",
-                            "⚠️ No hay conexión con la base de datos central.\n\n"
-                            "Se trabajará con los datos locales disponibles.\n"
-                            "Los cambios se sincronizarán cuando se recupere la conexión."
-                        )
-                    # NOTA: NO se borra el cache local — contiene los datos de Access
-                    data_local = db.get_informe_cuatrimestral_local(
-                        infoplaza_id=self.infoplaza_id,
-                        anio=self.current_anio,
-                        cuatrimestre=self.current_cuatrimestre
-                    )
-            else:
-                data_local = db.get_informe_cuatrimestral_local(
-                    infoplaza_id=self.infoplaza_id,
-                    anio=self.current_anio,
-                    cuatrimestre=self.current_cuatrimestre
-                )
-
-            header = data_local.get('header')
-            caps = data_local.get('capacitaciones', [])
-            srvs = data_local.get('servicios', [])
-            acts = data_local.get('otras_actividades', [])
-
-            # 1. Pestaña Firma y Observaciones
-            if header:
-                if header.get('cant_computadoras'): self.spin_pcs.setValue(header.get('cant_computadoras'))
-                if header.get('asociado_nombre'): self.txt_asociado_nombre.setText(format_title_case(header.get('asociado_nombre')))
-                if header.get('asociado_cedula'): self.txt_asociado_cedula.setText(str(header.get('asociado_cedula')).strip().upper())
-                if header.get('dinamizador_nombre'): self.txt_dinamizador_nombre.setText(format_title_case(header.get('dinamizador_nombre')))
-                if header.get('dinamizador_cedula'): self.txt_dinamizador_cedula.setText(str(header.get('dinamizador_cedula')).strip().upper())
-                self.txt_obs_generales.setText(format_title_case(header.get('observaciones_generales', '')))
-
-            # Fallback al Catálogo Maestro de la Infoplaza (Supabase) si los campos están vacíos
-            info_maestra = getattr(self, 'infoplaza_info', None)
-            if not info_maestra and self.infoplaza_id:
-                try:
-                    num = int(self.infoplaza_id)
-                    info_maestra, _ = supabase_manager.get_infoplaza(num)
-                    if info_maestra:
-                        self.infoplaza_info = info_maestra
-                except Exception:
-                    pass
-
-            if info_maestra:
-                if not self.txt_asociado_nombre.text().strip() and info_maestra.get('asociado_nombre'):
-                    self.txt_asociado_nombre.setText(format_title_case(info_maestra.get('asociado_nombre')))
-                if not self.txt_asociado_cedula.text().strip() and info_maestra.get('asociado_cedula'):
-                    self.txt_asociado_cedula.setText(str(info_maestra.get('asociado_cedula')).strip().upper())
-                if not self.txt_dinamizador_nombre.text().strip() and info_maestra.get('dinamizador_nombre'):
-                    self.txt_dinamizador_nombre.setText(format_title_case(info_maestra.get('dinamizador_nombre')))
-                if not self.txt_dinamizador_cedula.text().strip() and info_maestra.get('dinamizador_cedula'):
-                    self.txt_dinamizador_cedula.setText(str(info_maestra.get('dinamizador_cedula')).strip().upper())
-
-            # PC del período: si este período aún no tiene su número propio, arrancar con el
-            # último número real registrado en un período anterior; el catálogo es el respaldo.
-            if not (header and header.get('cant_computadoras')):
-                pc_previo = None
-                try:
-                    pc_previo = supabase_manager.get_ultimo_pc_registrado(
-                        int(self.infoplaza_id), self.current_anio, self.current_cuatrimestre
-                    )
-                except Exception:
-                    pc_previo = None
-                if pc_previo:
-                    self.spin_pcs.setValue(pc_previo)
-                elif info_maestra and info_maestra.get('cant_computadoras'):
-                    try:
-                        self.spin_pcs.setValue(int(info_maestra.get('cant_computadoras')))
-                    except Exception:
-                        pass
-
-            # 2. Pestaña Capacitaciones
-            self.render_capacitaciones_tabla(caps)
-
-            # 3. Pestaña Servicios
-            if not srvs:
-                srvs = [{"servicio_nombre": s_name, "ofrecido": True, "es_personalizado": False, "observaciones": ""} for s_name in DEFAULT_SERVICIOS]
-            self.render_servicios_tabla(srvs)
-
-            # 4. Pestaña Otras Actividades
-            self.render_actividades_tabla(acts)
-
-            # Cursos Virtuales (Metas 2027)
-            if self._periodo_usa_reglas_2027():
-                self.render_cursos_virtuales_tabla(data_local.get('cursos_virtuales') or [])
-
-            # Tira de meses (Metas 2027): al cargar el informe se piden los otros cuatrimestres
-            self._actualizar_tiras(solicitar=True)
-
-            # 5. Pestaña Estadística y Cumplimiento (Recalcular con la nueva BD de Access)
-            self.actualizar_cuadro_visitas()
-            self.actualizar_tarjeta_rendimiento()
-
+            datos = traer_datos_informe(self.infoplaza_id, self.current_anio, self.current_cuatrimestre,
+                                        force_cloud_pull, getattr(self, 'infoplaza_info', None))
+            self._aplicar_datos_informe(datos)
         finally:
             # LIBERAR BANDERA DE BLOQUEO DE SUBIDAS
             self._is_pulling_from_cloud = False
+
+    def _aplicar_datos_informe(self, datos: Dict[str, Any]):
+        """Pinta en la interfaz lo que devolvió `traer_datos_informe` (siempre en el hilo de la interfaz)."""
+        # las visitas ya vienen calculadas del hilo: las llamadas anidadas (spin_pcs -> on_pcs_changed -> rendimiento)
+        # y las dos tablas de visitas las reutilizan en vez de releer SQLite y recorrer pandas en la interfaz
+        self._visitas_precalculadas = datos.get("df_visitas", _SIN_PRECALCULAR)
+        try:
+            self._pintar_informe(datos)
+        finally:
+            self._visitas_precalculadas = _SIN_PRECALCULAR
+
+    def _pintar_informe(self, datos: Dict[str, Any]):
+        if datos.get("sin_conexion"):
+            # Notificar al usuario solo UNA vez por sesión (evitar dialog duplicado)
+            if not getattr(self, '_offline_notificado', False):
+                self._offline_notificado = True
+                QMessageBox.information(
+                    self,
+                    "Modo Sin Conexión",
+                    "⚠️ No hay conexión con la base de datos central.\n\n"
+                    "Se trabajará con los datos locales disponibles.\n"
+                    "Los cambios se sincronizarán cuando se recupere la conexión."
+                )
+
+        data_local = datos["data_local"]
+        header = data_local.get('header')
+        caps = data_local.get('capacitaciones', [])
+        srvs = data_local.get('servicios', [])
+        acts = data_local.get('otras_actividades', [])
+
+        # 1. Pestaña Firma y Observaciones
+        if header:
+            if header.get('cant_computadoras'): self.spin_pcs.setValue(header.get('cant_computadoras'))
+            if header.get('asociado_nombre'): self.txt_asociado_nombre.setText(format_title_case(header.get('asociado_nombre')))
+            if header.get('asociado_cedula'): self.txt_asociado_cedula.setText(str(header.get('asociado_cedula')).strip().upper())
+            if header.get('dinamizador_nombre'): self.txt_dinamizador_nombre.setText(format_title_case(header.get('dinamizador_nombre')))
+            if header.get('dinamizador_cedula'): self.txt_dinamizador_cedula.setText(str(header.get('dinamizador_cedula')).strip().upper())
+            self.txt_obs_generales.setText(format_title_case(header.get('observaciones_generales', '')))
+
+        # Fallback al Catálogo Maestro de la Infoplaza (Supabase) si los campos están vacíos
+        info_maestra = datos.get("info_maestra")
+        if info_maestra and not getattr(self, 'infoplaza_info', None):
+            self.infoplaza_info = info_maestra
+
+        if info_maestra:
+            if not self.txt_asociado_nombre.text().strip() and info_maestra.get('asociado_nombre'):
+                self.txt_asociado_nombre.setText(format_title_case(info_maestra.get('asociado_nombre')))
+            if not self.txt_asociado_cedula.text().strip() and info_maestra.get('asociado_cedula'):
+                self.txt_asociado_cedula.setText(str(info_maestra.get('asociado_cedula')).strip().upper())
+            if not self.txt_dinamizador_nombre.text().strip() and info_maestra.get('dinamizador_nombre'):
+                self.txt_dinamizador_nombre.setText(format_title_case(info_maestra.get('dinamizador_nombre')))
+            if not self.txt_dinamizador_cedula.text().strip() and info_maestra.get('dinamizador_cedula'):
+                self.txt_dinamizador_cedula.setText(str(info_maestra.get('dinamizador_cedula')).strip().upper())
+
+        # PC del período: si este período aún no tiene su número propio, arrancar con el
+        # último número real registrado en un período anterior; el catálogo es el respaldo.
+        if not (header and header.get('cant_computadoras')):
+            pc_previo = datos.get("pc_previo")
+            if pc_previo:
+                self.spin_pcs.setValue(pc_previo)
+            elif info_maestra and info_maestra.get('cant_computadoras'):
+                try:
+                    self.spin_pcs.setValue(int(info_maestra.get('cant_computadoras')))
+                except Exception:
+                    pass
+
+        # 2. Pestaña Capacitaciones
+        self.render_capacitaciones_tabla(caps)
+
+        # 3. Pestaña Servicios
+        if not srvs:
+            srvs = [{"servicio_nombre": s_name, "ofrecido": True, "es_personalizado": False, "observaciones": ""} for s_name in DEFAULT_SERVICIOS]
+        self.render_servicios_tabla(srvs)
+
+        # 4. Pestaña Otras Actividades
+        self.render_actividades_tabla(acts)
+
+        # Cursos Virtuales (Metas 2027)
+        if self._periodo_usa_reglas_2027():
+            self.render_cursos_virtuales_tabla(data_local.get('cursos_virtuales') or [])
+
+        # Tira de meses (Metas 2027): al cargar el informe se piden los otros cuatrimestres
+        self._actualizar_tiras(solicitar=True)
+
+        # 5. Pestaña Estadística y Cumplimiento (Recalcular con la nueva BD de Access)
+        self.actualizar_cuadro_visitas()
+        self.actualizar_tarjeta_rendimiento()
 
     # =========================================================================
     # RENDERIZADO Y OPERACIONES DE TABLAS
@@ -5696,7 +5859,8 @@ class InformeCuatrimestralWidget(QWidget):
 
     def _on_precarga_completada(self, data_local: dict):
         """Aplica los datos precargados en el hilo principal sin bloqueos."""
-        if data_local:
+        # con un refresco en curso la página está en blanco «cargando» y su resultado es más reciente
+        if data_local and not self._refresco_activo:
             header = data_local.get('header')
             caps = data_local.get('capacitaciones', [])
             srvs = data_local.get('servicios', [])
@@ -5721,12 +5885,17 @@ class InformeCuatrimestralWidget(QWidget):
         # Recargar los catálogos en caso de que el hilo en background haya traído nuevas categorías
         self.cargar_catalogos_categorias()
 
-    def _obtener_dataframe_visitas(self) -> Optional[Any]:
+    def _obtener_dataframe_visitas(self, anio: Optional[int] = None) -> Optional[Any]:
         """
-        Obtiene el DataFrame de visitas del cuatrimestre actual:
+        Obtiene el DataFrame de visitas del año del cuatrimestre actual (o `anio`):
         1. Intenta desde `self.main_app.data` si contiene registros.
         2. Si no, consulta la caché SQLite local `registros_ventas_cache` directamente.
+        Mientras se aplica un refresco en segundo plano devuelve lo que el hilo ya calculó.
         """
+        if self._visitas_precalculadas is not _SIN_PRECALCULAR and anio is None:
+            return self._visitas_precalculadas
+        if anio is None:
+            anio = self.current_anio
         try:
             import pandas as pd
             conn = db.get_connection()
@@ -5749,7 +5918,7 @@ class InformeCuatrimestralWidget(QWidget):
                 if not pd.api.types.is_datetime64_any_dtype(df['DATETIME']):
                     df['DATETIME'] = pd.to_datetime(df['DATETIME'], errors='coerce')
                 
-                df_cuat = df[df['DATETIME'].dt.year == self.current_anio].copy()
+                df_cuat = df[df['DATETIME'].dt.year == anio].copy()
                 if not df_cuat.empty and ('SEXO' not in df_cuat.columns or 'TIPO U' not in df_cuat.columns) and 'ITEMNAME' in df_cuat.columns:
                     try:
                         from ADA_Nova import analizar_itemname
