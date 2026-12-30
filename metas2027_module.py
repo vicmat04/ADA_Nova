@@ -47,6 +47,7 @@ Módulo ligero a propósito: solo PyQt5 y las reglas puras. `metas2027_datos` (q
 se importa de forma perezosa al pedir datos: un fallo ahí se ve como un error en la pestaña y no impide que
 ADA_Nova arranque.
 """
+import atexit
 import re
 import tempfile
 import time
@@ -363,6 +364,52 @@ class CatalogoThread(QThread):
                 self.datos_listos.emit(list(lista), "")
         except Exception as exc:
             self.datos_listos.emit(None, str(exc) or exc.__class__.__name__)
+
+
+# Hilos de descarga en curso. Un QThread hijo del widget se destruye con él: si el widget se cierra o se libera mientras la
+# descarga sigue, Qt aborta el proceso («QThread: Destroyed while thread is still running»). Por eso los hilos no son
+# hijos del widget: este conjunto los mantiene vivos hasta que terminan (el resultado de uno huérfano se descarta, porque
+# su `_Receptor` sí muere con el widget) y `_esperar_hilos` los espera al salir del intérprete.
+_HILOS_VIVOS: set = set()
+ESPERA_HILOS_MS = 15000
+
+
+class _Liberador(QObject):
+    """Vive en el hilo de la UI: suelta la referencia de un hilo ya terminado (nunca desde el propio hilo)."""
+
+    @pyqtSlot()
+    def liberar(self):
+        hilo = self.sender()
+        if isinstance(hilo, QThread):
+            hilo.wait()                  # ya emitió `finished`: la espera es inmediata y garantiza que dejó de correr
+            _HILOS_VIVOS.discard(hilo)
+
+
+_liberador: Optional[_Liberador] = None
+
+
+def _retener_hilo(hilo) -> None:
+    """Mantiene `hilo` (un QThread real) referenciado hasta que termine; los dobles de prueba no son QThread."""
+    global _liberador
+    if not isinstance(hilo, QThread):
+        return
+    if _liberador is None:
+        _liberador = _Liberador()
+    _HILOS_VIVOS.add(hilo)
+    hilo.finished.connect(_liberador.liberar)
+
+
+def _esperar_hilos() -> None:
+    for hilo in list(_HILOS_VIVOS):
+        try:
+            if hilo.isRunning():
+                hilo.wait(ESPERA_HILOS_MS)
+        except RuntimeError:        # el objeto C++ ya no existe
+            pass
+    _HILOS_VIVOS.clear()
+
+
+atexit.register(_esperar_hilos)
 
 
 class _Receptor(QObject):
@@ -3097,14 +3144,15 @@ class Metas2027Widget(QWidget):
         return periodos[-1] if periodos else None
 
     def _crear_hilo(self, llave: Tuple):
+        # Sin padre: el hilo no debe morir con el widget mientras descarga (ver `_HILOS_VIVOS`).
         if llave[0] == "catalogo":
-            return CatalogoThread(parent=self)
+            return CatalogoThread()
         datos = _datos()
         if llave[0] == "historico":
-            return datos.CargaHistoricoThread(llave[1] if len(llave) > 1 else None, parent=self)
+            return datos.CargaHistoricoThread(llave[1] if len(llave) > 1 else None, parent=None)
         if llave[0] == "nacional":
-            return datos.CargaNacionalThread(self._hoy, parent=self)
-        return datos.CargaInfoplazaThread(llave[1], self._hoy, self._locales_de(llave[1]), parent=self)
+            return datos.CargaNacionalThread(self._hoy, parent=None)
+        return datos.CargaInfoplazaThread(llave[1], self._hoy, self._locales_de(llave[1]), parent=None)
 
     def _cargar(self, llave: Tuple, modo: str = "pestana"):
         fuente = self._fuentes.setdefault(llave, _Fuente())
@@ -3112,6 +3160,7 @@ class Metas2027Widget(QWidget):
             return
         try:
             hilo = self._crear_hilo(llave)
+            _retener_hilo(hilo)
             receptor = _Receptor(lambda datos, error, l=llave, h=hilo: self._al_llegar(l, h, datos, error), self)
             hilo.datos_listos.connect(receptor.recibir)
             terminado = getattr(hilo, "finished", None)

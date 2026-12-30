@@ -263,5 +263,40 @@ class Metas2027WidgetTest(unittest.TestCase):
             self.assertNotIn(pesado, fuente)
 
 
+class HilosDeDescargaTest(unittest.TestCase):
+    """Un QThread hijo del widget se destruye con él: si la descarga sigue, Qt aborta el proceso
+    («QThread: Destroyed while thread is still running», exit 127 intermitente al cerrar la suite)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_el_hilo_no_es_hijo_del_widget_y_se_retiene_hasta_terminar(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import metas2027_module as modulo
+
+        liberar = []
+        datos = SimpleNamespace(catalogo_infoplazas=lambda: (liberar.append(1) or time.sleep(0.3) or [], ""))
+        with patch.object(modulo, "_datos", lambda: datos):
+            w = modulo.Metas2027Widget(main_app=MagicMock(spec=[]))
+            hilo = w._crear_hilo(("catalogo",))
+            self.assertIsNone(hilo.parent())                       # no muere con el widget
+            w._cargar(("catalogo",))
+            vivo = w._fuentes[("catalogo",)].hilo
+            self.assertIn(vivo, modulo._HILOS_VIVOS)                # referenciado aunque el widget desaparezca
+            w.deleteLater()
+            self.app.processEvents()
+            vivo.wait(5000)
+            for _ in range(50):                                     # `finished` llega por la cola de la UI
+                self.app.processEvents()
+                if vivo not in modulo._HILOS_VIVOS:
+                    break
+                time.sleep(0.02)
+            self.assertNotIn(vivo, modulo._HILOS_VIVOS)             # se suelta al terminar
+            self.assertEqual(liberar, [1])
+
+
 if __name__ == "__main__":
     unittest.main()
