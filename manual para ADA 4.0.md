@@ -1,13 +1,13 @@
-# 📖 Guía Maestra de Gestión: A.D.A. 4.0
+# 📖 Guía Maestra de Gestión: ADA 4.2
 
-ADA 4.0 no es solo un programa de análisis; es su socio estratégico institucional. Esta herramienta transforma los registros diarios en decisiones inteligentes para potenciar el impacto social de cada Infoplaza en su comunidad.
+ADA 4.2 no es solo un programa de análisis; es su socio estratégico institucional. Esta herramienta transforma los registros diarios en decisiones inteligentes para potenciar el impacto social de cada Infoplaza en su comunidad.
 
 ---
 
 ## 👁️ Filosofía del Analizador
 En la Red de Infoplazas AIP, cada visita cuenta una historia. ADA fue diseñado para que el Dinamizador no pierda tiempo en cálculos complejos y pueda dedicarse a lo más importante: **la atención al usuario y el desarrollo comunitario**.
 
-### ¿Por qué ADA 4.0 es vital?
+### ¿Por qué ADA 4.2 es vital?
 *   **Velocidad:** Procesa años de actividad en segundos.
 *   **Segmentación:** Entiende no solo cuántos vienen, sino quiénes son (Universitarios, Docentes, Jóvenes, etc.).
 *   **Transparencia:** Sincroniza tus logros o metas directamente con los tableros de gestión regional, asegurando que tu trabajo sea visible para todos.
@@ -85,7 +85,7 @@ Cada tarjeta de actividad (como "Plataformas Virtuales" o "Mesas de Transformaci
 Desde **septiembre 2026** ADA evalúa su gestión **mes a mes** en el menú **Metas 2027**. Cada mes es independiente y vale 100 %: al iniciar un mes los puntos vuelven a cero y no se arrastra nada del anterior. Los datos salen de lo que el Dinamizador registra en el **Informe Cuatrimestral**; no hay que capturar nada nuevo.
 
 > [!NOTE]
-> Este menú es independiente de **Metas Mensuales** y **Cuadro de Metas**, que siguen funcionando igual que antes.
+> Este menú es independiente de **Metas Mensuales**, que sigue funcionando igual que antes.
 
 ### Los compromisos que se evalúan hoy
 Por ahora se evalúan **3 de 5 compromisos**, así que el máximo posible de un mes es **65 %**. ADA lo recuerda con el aviso «Se evalúan 3 de 5 compromisos: por ahora el máximo posible es 65 %».
@@ -114,51 +114,31 @@ Como el máximo posible es 65 %, los colores se miden contra ese máximo:
 *   🟡 **Ámbar:** 39.0 % o más.
 *   🔴 **Rojo:** menos de 39.0 %.
 
-### Qué ve cada rol
-| | Dinamizador | Facilitador (Modo Guerrero) |
-| --- | --- | --- |
-| Su Infoplaza, mes a mes | ✔ | ✔ (cualquiera) |
-| Ranking y promedios nacionales | — | ✔ |
-| Acumulado por rango de meses | ✔ (el suyo) | ✔ (todas) |
-| Histórico 2025–2026 | ✔ (el suyo) | ✔ (todos) |
-
-El **Dinamizador** solo ve la Infoplaza cargada en ADA. Sus pestañas son **Mi cumplimiento**, **Acumulado**, **Histórico 2025–2026** y **Reglas y datos**. El **Facilitador** (Modo Guerrero) ve **Vista nacional**, **Detalle por Infoplaza**, **Acumulado**, **Histórico 2025–2026** y **Reglas y datos**.
+### Tus pestañas
+Metas 2027 muestra la Infoplaza cargada en ADA. Tiene cuatro pestañas: **Mi cumplimiento**, **Acumulado**, **Histórico 2025–2026** y **Reglas y datos**.
 
 ### Pestaña por pestaña
 
-#### 1. Mi cumplimiento (Dinamizador) y Detalle por Infoplaza (Facilitador)
-Es la misma vista para una sola Infoplaza; el Facilitador la elige con el selector de Infoplaza. Con el selector de mes puede ir de septiembre 2026 hasta el mes actual.
+#### 1. Mi cumplimiento
+Es la vista de su Infoplaza mes a mes. Con el selector de mes puede ir de septiembre 2026 hasta el mes actual.
 *   **Total del mes:** el porcentaje en grande, con el color del mes y una barra que marca el máximo posible (65 %).
 *   **Tarjetas de compromisos:** las tres activas muestran su porcentaje, sus puntos y su meta; las otras tres dicen «Pendiente de definir».
 *   **Detalle del compromiso:** al tocar una tarjeta, una tabla lista los registros del mes (tema, categoría, duración, quién imparte y puntos), de mayor a menor puntaje, y al final el «Total acumulado del mes». El botón **«Ir al informe →»** abre el Informe Cuatrimestral para corregir o completar registros.
 *   **Cumplimiento mes a mes:** una tira con el porcentaje de cada mes desde septiembre 2026 y el **promedio acumulado** hasta el mes actual. Tocar un mes lo selecciona.
 
-#### 2. Vista nacional (solo Facilitador)
-*   **Indicadores del mes:** promedio nacional, Infoplazas «Al máximo posible (65 %)», Infoplazas «Por debajo de 39 %» (no cuenta las que no tienen registros) e Infoplazas «Sin registros en el mes».
-*   **Promedios:** por Regional y nacional por compromiso. El promedio es la media de los totales de las Infoplazas abiertas; una Infoplaza abierta sin informe cuenta como 0 %.
-*   **Ranking del mes:** ordenado de mayor a menor total (los empates, por N.º de Infoplaza), con filtro por Regional y búsqueda por nombre o N.º. Al tocar una fila se abre el **Detalle por Infoplaza** de esa sede.
-
-#### 3. Acumulado
+#### 2. Acumulado
 Muestra el progreso de un rango de meses. Como cada mes se evalúa sobre 100 %, **el acumulado es el promedio de los meses del rango** (por ejemplo: 80 %, 100 % y 90 % dan 90 %).
 *   Elija **Desde** y **Hasta** (por defecto, de septiembre 2026 al mes actual; si invierte los extremos, ADA los ordena).
-*   **Facilitador:** indicadores del rango, filtro por Regional, búsqueda y una tabla con una columna por mes, los meses al máximo (65 %) y el promedio acumulado de cada Infoplaza. Al tocar una fila se abre su detalle.
-*   **Dinamizador:** su propio acumulado, con un mes por fila y su promedio.
+*   Verá su Infoplaza con un mes por fila y su promedio.
 
-#### 4. Histórico 2025–2026 (solo lectura)
+#### 3. Histórico 2025–2026 (solo lectura)
 Es el cierre del período anterior (noviembre 2025 – agosto 2026). **No se puede editar**: se conserva tal como cerró y queda guardado como una copia fija, para que siga disponible aunque la hoja de Google original deje de funcionar.
 *   **Avance final** del período y **Reconocimiento — Según cierre**. Sus colores usan la regla de siempre: verde desde 90 %, ámbar desde 60 % y rojo por debajo de 60 %.
 *   **Puesto regional:** «n de total» dentro de su Regional. ⚠️ Lo **calcula ADA** a partir del avance final (los empates se ordenan por N.º); **no es un ranking oficial**.
 *   **Resultado por meta:** las 10 metas con su peso, la cantidad lograda y el porcentaje logrado, más la fila de la Especialidad (Bonus) ⭐, y los meses con reporte entregado.
-*   **Facilitador:** debajo, el «Cuadro final nacional 2025–2026» con filtro por Regional y búsqueda. Al tocar una fila, el resultado de esa Infoplaza se muestra arriba, en la misma pestaña.
 
-#### 5. Reglas y datos
-Una referencia de consulta, igual para ambos roles: los compromisos con su valor, meta, cómo suman puntos y de dónde sale cada dato, quién ve qué, las reglas de cálculo, los colores y las fuentes de datos.
-
-### 📥 Exportar a Excel (Facilitador)
-Las pestañas **Vista nacional** y **Acumulado** tienen el botón **«📥 Exportar Excel»**. Guarda en un archivo `.xlsx` la tabla **tal como se ve**, con el filtro de Regional y la búsqueda activos, y respeta las mismas columnas. Los porcentajes se guardan como números con el símbolo (35.0 %) y los puntos van en su propia columna. El nombre sugerido es `Metas2027_{Mes}_{Año}.xlsx` (por ejemplo, `Metas2027_Noviembre_2026.xlsx`) y, en el Acumulado, incluye el rango (y la Regional si hay filtro). El botón se desactiva si no hay filas que exportar. El Dinamizador no tiene exportación.
-
-> [!TIP]
-> **Cargas en segundo plano:** al activar el Modo Guerrero, ADA descarga los datos nacionales sin bloquear la pantalla. Si una descarga falla, verá un mensaje de error con el botón «Reintentar» en lugar de cifras incompletas.
+#### 4. Reglas y datos
+Una referencia de consulta: los compromisos con su valor, meta, cómo suman puntos y de dónde sale cada dato, las reglas de cálculo, los colores y las fuentes de datos.
 
 ---
 
@@ -177,7 +157,7 @@ Manténgase conectado con la Administración Central sin salir de ADA.
 ---
 
 ## 🆘 Protocolo de Soporte Técnico
-Si ADA presenta errores, siga estos pasos antes de contactar a su Facilitador o al soporte central.
+Si ADA presenta errores, siga estos pasos antes de contactar al soporte central.
 
 ### Módulo 1: Base de Datos y Configuración Inicial
 
@@ -199,7 +179,7 @@ ADA no localiza el archivo `oneroofccp.mdb`.
 *   **Síntoma:** El panel superior muestra **"❌ DESCONECTADO"** en color rojo.
 *   **Causa:** La aplicación se ejecutó desde una computadora distinta al servidor principal de la Infoplaza, o el archivo `oneroofccp.mdb` fue movido.
 *   **Solución A:** Presione el botón **"..."** en el panel superior y busque el archivo manualmente.
-*   **Solución B:** Asegúrese de que ADA 4.0 esté en la misma computadora donde está instalado el Cyber Cafe pro OneRoof.
+*   **Solución B:** Asegúrese de que ADA 4.2 esté en la misma computadora donde está instalado el Cyber Cafe pro OneRoof.
 
 ### Módulo 2: Metas (OneRoof)
 
@@ -239,4 +219,4 @@ Errores al intentar guardar reportes o archivos de sistema.
 *   **Solución:** No ejecute ADA directamente en la raíz del disco C:. Muévalo al Escritorio o a una carpeta en Documentos.
 
 ---
-*A.D.A. 4.0 - Ingeniería de Datos AIP | Última actualización: 30 de diciembre, 2026.*
+*A.D.A. 4.2 - Ingeniería de Datos AIP | Última actualización: 30 de diciembre, 2026.*

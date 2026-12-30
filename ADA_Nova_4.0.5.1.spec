@@ -14,6 +14,7 @@ a = Analysis(
         ('pdf.png', '.'),
         ('AcuerdoMetas.html', '.'),
         ('manualADA4.html', '.'),
+        ('manualGuerrero.html', '.'),
         ('reporte_template.html', '.'),
         ('informe_cuatrimestral_template.html', '.'),
         ('icons', 'icons'),
