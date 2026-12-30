@@ -56,6 +56,11 @@ class VersionTest(unittest.TestCase):
     def test_no_queda_la_version_anterior_en_la_constante(self):
         self.assertNotIn('VERSION = "4.1.0.0"', FUENTE)
 
+    def test_fecha_de_version_es_la_del_lanzamiento_con_el_mismo_formato(self):
+        fecha = _constante("fechaVersion")
+        self.assertEqual(fecha, "30/12/2026")
+        self.assertRegex(fecha, r"^\d{2}/\d{2}/\d{4}$")
+
 
 class ManualTest(unittest.TestCase):
     def test_md_tiene_la_seccion_y_cada_pestana(self):
@@ -102,6 +107,13 @@ class ManualTest(unittest.TestCase):
         for texto in (_seccion_md(), _texto_plano(_seccion_html())):
             self.assertNotIn("Gestionar desafío", texto)
             self.assertNotIn("Avance mensual del período", texto)
+
+    def test_pie_de_ambos_formatos_con_la_fecha_de_actualizacion(self):
+        for texto in (MANUAL_MD, MANUAL_HTML):
+            self.assertIn("Última actualización: 30 de diciembre, 2026", texto)
+            self.assertNotIn("25 de marzo, 2026", texto)
+        self.assertEqual(MANUAL_MD.count("Última actualización"), 1)
+        self.assertEqual(MANUAL_HTML.count("Última actualización"), 1)
 
     def test_preserva_lo_anterior_del_manual(self):
         for texto in (MANUAL_MD, _texto_plano(MANUAL_HTML)):

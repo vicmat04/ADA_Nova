@@ -239,4 +239,4 @@ Errores al intentar guardar reportes o archivos de sistema.
 *   **Solución:** No ejecute ADA directamente en la raíz del disco C:. Muévalo al Escritorio o a una carpeta en Documentos.
 
 ---
-*A.D.A. 4.0 - Ingeniería de Datos AIP | Última actualización: 25 de marzo, 2026.*
+*A.D.A. 4.0 - Ingeniería de Datos AIP | Última actualización: 30 de diciembre, 2026.*
