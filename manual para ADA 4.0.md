@@ -81,6 +81,87 @@ Cada tarjeta de actividad (como "Plataformas Virtuales" o "Mesas de Transformaci
 
 ---
 
+## 🏆 Metas 2027: Cumplimiento Mes a Mes
+Desde **septiembre 2026** ADA evalúa su gestión **mes a mes** en el menú **Metas 2027**. Cada mes es independiente y vale 100 %: al iniciar un mes los puntos vuelven a cero y no se arrastra nada del anterior. Los datos salen de lo que el Dinamizador registra en el **Informe Cuatrimestral**; no hay que capturar nada nuevo.
+
+> [!NOTE]
+> Este menú es independiente de **Metas Mensuales** y **Cuadro de Metas**, que siguen funcionando igual que antes.
+
+### Los compromisos que se evalúan hoy
+Por ahora se evalúan **3 de 5 compromisos**, así que el máximo posible de un mes es **65 %**. ADA lo recuerda con el aviso «Se evalúan 3 de 5 compromisos: por ahora el máximo posible es 65 %».
+
+| Compromiso | Aporta | Se cumple con | De dónde salen los registros |
+| --- | --- | --- | --- |
+| Capacitaciones presenciales | 35 % | 30 puntos | Informe → I. Capacitaciones |
+| Cursos virtuales | 15 % | 40 puntos | Informe → Cursos Virtuales |
+| Actividades | 15 % | 10 puntos | Informe → II. Actividades |
+
+*   **Formación continua, Redes sociales y Desafío del mes** aparecen como **«Pendiente de definir»**: todavía no suman puntos ni porcentaje.
+
+### ¿Cómo se calculan los puntos y el porcentaje?
+*   **Puntos por registro:** cada capacitación, curso o actividad suma puntos según su categoría, su duración y quién la imparte.
+    *   *Capacitaciones presenciales:* categoría (Tecnología e IA o Tecnología 3 · otras 2) + duración (1 h 1 · 2 h 2 · 3 h o más 3) + imparte (institución aliada 2 · Dinamizador 4).
+    *   *Cursos virtuales:* categoría (Tecnología e IA o Tecnología 2 · otras 1) + duración (de 1 a 10 h 1 · más de 10 a 50 h 2 · más de 50 h 3) + participante (usuario de la Infoplaza 1 · Dinamizador 2).
+    *   *Actividades:* categoría (siempre 2) + duración (1 h 1 · 2 h 2 · 3 h o más 3) + responsable (institución aliada 2 · Dinamizador 3).
+*   **Porcentaje del compromiso:** es proporcional a los puntos. Por ejemplo, 15 de 30 puntos en capacitaciones presenciales es la mitad de su 35 %. Al pasar la meta el compromiso se queda en su máximo, aunque los puntos acumulados se sigan mostrando.
+*   **Total del mes:** es la suma de los tres compromisos. Todos los porcentajes se muestran con **un decimal** (por ejemplo, 35.0 %).
+*   **Registros sin mes:** no suman. ADA avisa con «N registros sin mes: no suman»; complete el mes en el Informe.
+*   **Mes sin registros:** cuenta como 0 %. Los meses que todavía no inician no se cuentan.
+
+### Los colores del mes
+Como el máximo posible es 65 %, los colores se miden contra ese máximo:
+*   🟢 **Verde:** 58.5 % o más.
+*   🟡 **Ámbar:** 39.0 % o más.
+*   🔴 **Rojo:** menos de 39.0 %.
+
+### Qué ve cada rol
+| | Dinamizador | Facilitador (Modo Guerrero) |
+| --- | --- | --- |
+| Su Infoplaza, mes a mes | ✔ | ✔ (cualquiera) |
+| Ranking y promedios nacionales | — | ✔ |
+| Acumulado por rango de meses | ✔ (el suyo) | ✔ (todas) |
+| Histórico 2025–2026 | ✔ (el suyo) | ✔ (todos) |
+
+El **Dinamizador** solo ve la Infoplaza cargada en ADA. Sus pestañas son **Mi cumplimiento**, **Acumulado**, **Histórico 2025–2026** y **Reglas y datos**. El **Facilitador** (Modo Guerrero) ve **Vista nacional**, **Detalle por Infoplaza**, **Acumulado**, **Histórico 2025–2026** y **Reglas y datos**.
+
+### Pestaña por pestaña
+
+#### 1. Mi cumplimiento (Dinamizador) y Detalle por Infoplaza (Facilitador)
+Es la misma vista para una sola Infoplaza; el Facilitador la elige con el selector de Infoplaza. Con el selector de mes puede ir de septiembre 2026 hasta el mes actual.
+*   **Total del mes:** el porcentaje en grande, con el color del mes y una barra que marca el máximo posible (65 %).
+*   **Tarjetas de compromisos:** las tres activas muestran su porcentaje, sus puntos y su meta; las otras tres dicen «Pendiente de definir».
+*   **Detalle del compromiso:** al tocar una tarjeta, una tabla lista los registros del mes (tema, categoría, duración, quién imparte y puntos), de mayor a menor puntaje, y al final el «Total acumulado del mes». El botón **«Ir al informe →»** abre el Informe Cuatrimestral para corregir o completar registros.
+*   **Cumplimiento mes a mes:** una tira con el porcentaje de cada mes desde septiembre 2026 y el **promedio acumulado** hasta el mes actual. Tocar un mes lo selecciona.
+
+#### 2. Vista nacional (solo Facilitador)
+*   **Indicadores del mes:** promedio nacional, Infoplazas «Al máximo posible (65 %)», Infoplazas «Por debajo de 39 %» (no cuenta las que no tienen registros) e Infoplazas «Sin registros en el mes».
+*   **Promedios:** por Regional y nacional por compromiso. El promedio es la media de los totales de las Infoplazas abiertas; una Infoplaza abierta sin informe cuenta como 0 %.
+*   **Ranking del mes:** ordenado de mayor a menor total (los empates, por N.º de Infoplaza), con filtro por Regional y búsqueda por nombre o N.º. Al tocar una fila se abre el **Detalle por Infoplaza** de esa sede.
+
+#### 3. Acumulado
+Muestra el progreso de un rango de meses. Como cada mes se evalúa sobre 100 %, **el acumulado es el promedio de los meses del rango** (por ejemplo: 80 %, 100 % y 90 % dan 90 %).
+*   Elija **Desde** y **Hasta** (por defecto, de septiembre 2026 al mes actual; si invierte los extremos, ADA los ordena).
+*   **Facilitador:** indicadores del rango, filtro por Regional, búsqueda y una tabla con una columna por mes, los meses al máximo (65 %) y el promedio acumulado de cada Infoplaza. Al tocar una fila se abre su detalle.
+*   **Dinamizador:** su propio acumulado, con un mes por fila y su promedio.
+
+#### 4. Histórico 2025–2026 (solo lectura)
+Es el cierre del período anterior (noviembre 2025 – agosto 2026). **No se puede editar**: se conserva tal como cerró y queda guardado como una copia fija, para que siga disponible aunque la hoja de Google original deje de funcionar.
+*   **Avance final** del período y **Reconocimiento — Según cierre**. Sus colores usan la regla de siempre: verde desde 90 %, ámbar desde 60 % y rojo por debajo de 60 %.
+*   **Puesto regional:** «n de total» dentro de su Regional. ⚠️ Lo **calcula ADA** a partir del avance final (los empates se ordenan por N.º); **no es un ranking oficial**.
+*   **Resultado por meta:** las 10 metas con su peso, la cantidad lograda y el porcentaje logrado, más la fila de la Especialidad (Bonus) ⭐, y los meses con reporte entregado.
+*   **Facilitador:** debajo, el «Cuadro final nacional 2025–2026» con filtro por Regional y búsqueda. Al tocar una fila, el resultado de esa Infoplaza se muestra arriba, en la misma pestaña.
+
+#### 5. Reglas y datos
+Una referencia de consulta, igual para ambos roles: los compromisos con su valor, meta, cómo suman puntos y de dónde sale cada dato, quién ve qué, las reglas de cálculo, los colores y las fuentes de datos.
+
+### 📥 Exportar a Excel (Facilitador)
+Las pestañas **Vista nacional** y **Acumulado** tienen el botón **«📥 Exportar Excel»**. Guarda en un archivo `.xlsx` la tabla **tal como se ve**, con el filtro de Regional y la búsqueda activos, y respeta las mismas columnas. Los porcentajes se guardan como números con el símbolo (35.0 %) y los puntos van en su propia columna. El nombre sugerido es `Metas2027_{Mes}_{Año}.xlsx` (por ejemplo, `Metas2027_Noviembre_2026.xlsx`) y, en el Acumulado, incluye el rango (y la Regional si hay filtro). El botón se desactiva si no hay filas que exportar. El Dinamizador no tiene exportación.
+
+> [!TIP]
+> **Cargas en segundo plano:** al activar el Modo Guerrero, ADA descarga los datos nacionales sin bloquear la pantalla. Si una descarga falla, verá un mensaje de error con el botón «Reintentar» en lugar de cifras incompletas.
+
+---
+
 ## 🔔 Centro de Novedades y Comunicación
 Manténgase conectado con la Administración Central sin salir de ADA.
 
