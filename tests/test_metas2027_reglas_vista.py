@@ -18,7 +18,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from PyQt5.QtWidgets import QComboBox, QLineEdit, QPushButton, QTableWidget  # noqa: E402
+from PyQt5.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton, QTableWidget  # noqa: E402
 
 import metas2027_evaluacion as evaluacion  # noqa: E402
 import metas2027_module as modulo  # noqa: E402
@@ -43,6 +43,12 @@ ORIGEN = {"capacitaciones": "Informe → I. Capacitaciones", "virtuales": "Infor
           "actividades": "Informe → II. Actividades"}
 TABLAS = {"capacitaciones": "informe_capacitaciones", "virtuales": "informe_cursos_virtuales",
           "actividades": "informe_otras_actividades"}
+QUIEN_VE_DINAMIZADOR = [      # el Dinamizador no ve ninguna mención al Modo Guerrero: solo lo que él ve
+    ["", "Dinamizador"],
+    ["Su Infoplaza, mes a mes", "✔"],
+    ["Acumulado por rango de meses", "✔ (el suyo)"],
+    ["Histórico 2025–2026", "✔ (el suyo)"],
+]
 QUIEN_VE = [
     ["", "Dinamizador", "Guerrero / Facilitador"],
     ["Su Infoplaza, mes a mes", "✔", "✔ (cualquiera)"],
@@ -130,9 +136,14 @@ class PestanaTest(ReglasBase):
         w = self.abrir()
         self.assertFalse(w.combo_mes.isVisibleTo(w))
 
-    def test_mismo_contenido_para_los_dos_roles(self):
-        din = [t for t in cumpl.textos(self.vista(self.abrir(guerrero=False))) if t]
-        gue = [t for t in cumpl.textos(self.vista(self.abrir(guerrero=True))) if t]
+    def test_mismo_contenido_para_los_dos_roles_salvo_la_tarjeta_de_acceso(self):
+        # La única diferencia es la tarjeta «Quién ve qué» (ver `test_quien_ve_que*`): el Dinamizador no ve el otro rol.
+        def sin_tarjeta(v):
+            tarjeta = v.lbl_titulo_quien.parentWidget()
+            propios = {id(lbl) for lbl in tarjeta.findChildren(QLabel)}
+            return [lbl.text() for lbl in v.findChildren(QLabel) if lbl.text() and id(lbl) not in propios]
+        din = sin_tarjeta(self.vista(self.abrir(guerrero=False)))
+        gue = sin_tarjeta(self.vista(self.abrir(guerrero=True)))
         self.assertTrue(din)
         self.assertEqual(din, gue)
 
@@ -188,10 +199,16 @@ class ContenidoTest(ReglasBase):
         for clave in ("formacion", "redes", "desafio"):
             self.assertNotRegex(" ".join(self.celdas(v, clave)), r"\d")
 
-    def test_quien_ve_que(self):
-        v = self.vista(self.abrir())
+    def test_quien_ve_que_guerrero_completo(self):
+        v = self.vista(self.abrir(guerrero=True))
         self.assertEqual(v.lbl_titulo_quien.text(), "Quién ve qué")
         self.assertEqual(v.quien_ve, QUIEN_VE)
+        self.assertFalse(any("esafío" in c for fila in v.quien_ve for c in fila))
+
+    def test_quien_ve_que_dinamizador_solo_lo_que_ve(self):
+        v = self.vista(self.abrir())
+        self.assertEqual(v.lbl_titulo_quien.text(), "Qué ve el Dinamizador")
+        self.assertEqual(v.quien_ve, QUIEN_VE_DINAMIZADOR)
         self.assertFalse(any("esafío" in c for fila in v.quien_ve for c in fila))
 
     def test_reglas_de_calculo_aplicadas(self):

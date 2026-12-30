@@ -2384,6 +2384,7 @@ ORDEN_FILAS_REGLAS = ("capacitaciones", "virtuales", "formacion", "actividades",
 # Pestaña del Informe de donde sale cada compromiso (mockup `:458-461`).
 ORIGEN_INFORME = {"capacitaciones": "Informe → I. Capacitaciones", "virtuales": "Informe → Cursos Virtuales",
                   "actividades": "Informe → II. Actividades"}
+GUION_SIN_ACCESO = "—"
 QUIEN_VE_QUE = (        # mockup `:468-472`, sin las filas del Desafío (fuera de esta etapa)
     ("", "Dinamizador", "Guerrero / Facilitador"),
     ("Su Infoplaza, mes a mes", "✔", "✔ (cualquiera)"),
@@ -2391,6 +2392,19 @@ QUIEN_VE_QUE = (        # mockup `:468-472`, sin las filas del Desafío (fuera d
     ("Acumulado por rango de meses", "✔ (el suyo)", "✔ (todas)"),
     ("Histórico 2025–2026", "✔ (el suyo)", "✔ (todos)"),
 )
+TITULO_QUIEN_VE = "Quién ve qué"
+TITULO_QUE_VE_DINAMIZADOR = "Qué ve el Dinamizador"
+
+
+def quien_ve_que(es_guerrero: bool) -> List[List[str]]:
+    """Filas de la tarjeta «Quién ve qué». El Modo Guerrero es de uso exclusivo de los facilitadores: la interfaz del
+    Dinamizador no lo menciona, así que a él solo se le muestra lo que ve (columna «Dinamizador», sin las filas que no
+    ve, marcadas con «—»). Con el Modo Guerrero activo, la tabla completa de `QUIEN_VE_QUE`."""
+    if es_guerrero:
+        return [list(f) for f in QUIEN_VE_QUE]
+    return [[f[0], f[1]] for f in QUIEN_VE_QUE if f[1] != GUION_SIN_ACCESO]
+
+
 BLOQUE_CAPACITACIONES, BLOQUE_ACTIVIDADES = 70, 30      # S13 / mockup `:464`: reparto del 100 % con los cinco compromisos
 GUION = "—"
 _DINAMIZADOR, _ALIADA = "Dinamizador", "Institución aliada"
@@ -2440,7 +2454,8 @@ def como_suma_puntos(clave: str) -> str:
 
 
 class VistaReglas(QScrollArea):
-    """Cuerpo de «Reglas y datos» (S13, solo lectura, igual para el Dinamizador y el Modo Guerrero).
+    """Cuerpo de «Reglas y datos» (S13, solo lectura; igual para el Dinamizador y el Modo Guerrero salvo la tarjeta de
+    acceso: el Dinamizador no ve ninguna mención al Modo Guerrero, ver `quien_ve_que`).
 
     No accede a datos ni a la nube y no pide ninguna descarga: todo se lee de las fuentes únicas en el momento de
     pintar (nada se copia a mano): compromisos, metas y valores de `metas2027_reglas.COMPROMISOS`; puntos por registro
@@ -2460,7 +2475,8 @@ class VistaReglas(QScrollArea):
         # Atributos que las pruebas y las capturas leen
         self.encabezados: List[str] = list(ENCABEZADOS_REGLAS)
         self.filas: Dict[str, Tuple[QLabel, ...]] = {}
-        self.quien_ve: List[List[str]] = [list(f) for f in QUIEN_VE_QUE]
+        self.quien_ve: List[List[str]] = quien_ve_que(ctx.es_guerrero)
+        self.es_guerrero = ctx.es_guerrero
         self.lbl_reglas_calculo: List[QLabel] = []
         self.lbl_reglas_meses: List[QLabel] = []
         self.chips_banda: Dict[str, QLabel] = {}
@@ -2558,7 +2574,8 @@ class VistaReglas(QScrollArea):
 
     def _construir_quien_ve(self) -> QWidget:
         marco, caja = _tarjeta()
-        self.lbl_titulo_quien = _etiqueta("Quién ve qué", "M27TarjetaTitulo")
+        self.lbl_titulo_quien = _etiqueta(TITULO_QUIEN_VE if self.es_guerrero else TITULO_QUE_VE_DINAMIZADOR,
+                                          "M27TarjetaTitulo")
         caja.addWidget(self.lbl_titulo_quien)
         contenedor = QWidget()
         contenedor.setObjectName("M27Cuadricula")
@@ -2568,7 +2585,8 @@ class VistaReglas(QScrollArea):
         rejilla.setVerticalSpacing(7)
         rejilla.setColumnStretch(0, 3)
         rejilla.setColumnStretch(1, 2)
-        rejilla.setColumnStretch(2, 2)
+        if self.es_guerrero:
+            rejilla.setColumnStretch(2, 2)
         for r, fila in enumerate(self.quien_ve):
             for c, texto in enumerate(fila):
                 nombre = "M27Encabezado" if r == 0 else "M27Celda"
