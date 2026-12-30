@@ -183,6 +183,13 @@ def format_duration(seconds):
 # Configuración modificada para rutas más flexibles... versión
 VERSION = "4.2.0.0"
 VERSION_UI = ".".join(VERSION.split(".")[:3])
+
+
+def ada_brand():
+    """Rótulo de marca que ve el usuario («ADA 4.2»): mayor.menor de VERSION, leída al momento de usarse."""
+    return "ADA " + ".".join(VERSION.split(".")[:2])
+
+
 fechaVersion = "30/12/2026"
 AUTOR = "A.D.A. © 2026 Víctor Domínguez. Todos los derechos reservados."
 
@@ -1386,7 +1393,7 @@ class Sidebar(QWidget):
         header_layout.setContentsMargins(0, 30, 0, 20)
         header_layout.setSpacing(0)
         
-        title_label = QLabel("ADA 4.0")
+        title_label = QLabel(ada_brand())
         title_label.setObjectName("SidebarTitle")
         title_label.setAlignment(Qt.AlignCenter)
         header_layout.addWidget(title_label)
@@ -1557,6 +1564,9 @@ class Sidebar(QWidget):
         layout.addWidget(self.create_section_label("SOPORTE"))
         
         self.add_support_link("Manual de Usuario", self.main_app.abrir_manual)
+        # Solo visible con el Modo Guerrero activo (ver toggle_warrior); oculto desde el arranque.
+        self.btn_manual_guerrero = self.add_support_link("Manual Guerrero", self.main_app.abrir_manual_guerrero)
+        self.btn_manual_guerrero.setVisible(False)
         self.add_support_link("Acuerdo de Metas", self.abrir_acuerdo)
         self.add_support_link("Padlet", self.abrir_padlet)
         self.add_support_link("Formulario Registro", self.abrir_formulario)
@@ -1618,9 +1628,11 @@ class Sidebar(QWidget):
         btn.setObjectName("SupportLink")
         btn.clicked.connect(slot)
         self.layout().addWidget(btn)
+        return btn
 
     def toggle_warrior(self, active):
         self.warrior_container.setVisible(active)
+        self.btn_manual_guerrero.setVisible(bool(active))
         self.btn_cuadro_metas.setVisible(active)
         
         # [OCULTO HASTA SEGUNDA ORDEN]
@@ -2249,6 +2261,16 @@ class InfoplazaAnalyzer(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(ruta_manual))
         else:
             self._mostrar_mensaje("Error", f"No se pudo encontrar el archivo del manual en:\n{ruta_manual}", QMessageBox.Warning)
+
+    def abrir_manual_guerrero(self):
+        """Abre el manual de uso exclusivo de los Guerreros (enlace visible solo con el Modo Guerrero activo)."""
+        self.bitacora.track_activity('manual_guerrero')
+        ruta_manual = get_persistent_path("manualGuerrero.html")
+
+        if os.path.exists(ruta_manual):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(ruta_manual))
+        else:
+            self._mostrar_mensaje("Error", f"No se pudo encontrar el archivo del manual del Guerrero en:\n{ruta_manual}", QMessageBox.Warning)
 
 
     def _update_pulse_animation(self):
@@ -5118,8 +5140,8 @@ class PremiumSplashScreen(QDialog):
 
         layout.addSpacing(20)
 
-        # Título ADA 4.0
-        self.title_label = QLabel("ADA 4.0", self.container)
+        # Título «ADA mayor.menor» (derivado de VERSION)
+        self.title_label = QLabel(ada_brand(), self.container)
         self.title_label.setFont(QFont("Outfit", 70, QFont.ExtraBold))
         self.title_label.setStyleSheet("color: white; background: transparent; border: none;")
         self.title_label.setAlignment(Qt.AlignCenter)
