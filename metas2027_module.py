@@ -1855,7 +1855,7 @@ class VistaAcumulado(_VistaRango):
 
     def _exportar(self, *_):
         """«📥 Exportar Excel» (D11): las filas visibles (regional y búsqueda aplicadas) con las columnas del rango."""
-        nombre = exportacion.nombre_archivo_acumulado(self.desde, self.hasta)
+        nombre = exportacion.nombre_archivo_acumulado(self.desde, self.hasta, self._regional)
         _exportar_excel(self, nombre, lambda: exportacion.tabla_acumulado(self._visibles, _encabezados(self.tabla)))
 
     # ----- interacción -----

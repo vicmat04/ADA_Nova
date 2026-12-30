@@ -8,12 +8,14 @@ Reglas del libro (D11-D13):
 * Las mismas columnas, en el mismo orden y las mismas filas que la tabla de la pantalla (ya filtradas por regional y
   búsqueda). La única diferencia: la celda de un compromiso muestra «% / puntos» en dos líneas y en el Excel los
   puntos van en su propia columna «… pts» a la derecha del %, para no perderlos.
-* Porcentajes como números con un decimal (formato `0.0`, valor en unidades de %: 35.0 = 35.0 %); puntos, puestos y N.º
-  como enteros (formato `0`). Un mes sin registros en «Acumulado» y los compromisos pendientes de definir (D12) son «—»;
+* Porcentajes como números con un decimal y el símbolo (formato `0.0" %"`, valor en unidades de %: la celda guarda 35.0 y
+  se ve «35.0 %»); puntos, puestos y N.º como enteros (formato `0`). Un mes sin registros en «Acumulado» y los compromisos pendientes de definir (D12) son «—»;
   el total de una Infoplaza sin registros dice «sin registros», como la tabla.
 * Sin filas de título ni metadatos: encabezado en la fila 1 (negrita, inmovilizado) y los datos debajo.
 * openpyxl se importa solo al guardar, así que armar la tabla no necesita nada pesado.
 """
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
@@ -23,7 +25,7 @@ import metas2027_reglas as reglas
 
 RAYA = "—"
 TEXTO_SIN_REGISTROS = "sin registros"
-FORMATO_PORCENTAJE = "0.0"
+FORMATO_PORCENTAJE = '0.0" %"'
 FORMATO_ENTERO = "0"
 HOJA_NACIONAL = "Vista nacional"
 HOJA_ACUMULADO = "Acumulado"
@@ -58,12 +60,24 @@ def nombre_archivo_nacional(anio: int, mes: int) -> str:
     return f"Metas2027_{_mes_anio((anio, mes))}.xlsx"
 
 
-def nombre_archivo_acumulado(desde: Tuple[int, int], hasta: Tuple[int, int]) -> str:
-    """«Metas2027_Acumulado_Septiembre_2026_a_Diciembre_2026.xlsx»; con un solo mes, «Metas2027_Acumulado_Noviembre_2026.xlsx»."""
+def _para_nombre_de_archivo(texto: str) -> str:
+    """«Chiriquí» → «Chiriqui», «Los Santos» → «Los_Santos»: sin acentos, solo letras y números, espacios como «_»."""
+    sin_acentos = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^A-Za-z0-9]+", "_", sin_acentos).strip("_")
+
+
+def nombre_archivo_acumulado(desde: Tuple[int, int], hasta: Tuple[int, int], regional: Optional[str] = None) -> str:
+    """«Metas2027_Acumulado_Septiembre_2026_a_Diciembre_2026.xlsx»; con un solo mes, «Metas2027_Acumulado_Noviembre_2026.xlsx».
+
+    Con un filtro regional activo la regional va tras «Acumulado» («Metas2027_Acumulado_Chiriqui_Septiembre_2026_a_…»);
+    sin filtro («Todas las regionales», vacío) no se agrega nada.
+    """
     desde, hasta = tuple(desde), tuple(hasta)
+    parte_regional = _para_nombre_de_archivo(regional or "")
+    prefijo = f"Metas2027_Acumulado_{parte_regional}_" if parte_regional else "Metas2027_Acumulado_"
     if desde == hasta:
-        return f"Metas2027_Acumulado_{_mes_anio(desde)}.xlsx"
-    return f"Metas2027_Acumulado_{_mes_anio(desde)}_a_{_mes_anio(hasta)}.xlsx"
+        return f"{prefijo}{_mes_anio(desde)}.xlsx"
+    return f"{prefijo}{_mes_anio(desde)}_a_{_mes_anio(hasta)}.xlsx"
 
 
 # ---------------------------------------------------------------------------

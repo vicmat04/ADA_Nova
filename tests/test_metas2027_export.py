@@ -27,6 +27,7 @@ import test_metas2027_nacional as nac  # noqa: E402
 
 HOY = nac.HOY
 MENSAJES = "metas2027_module.QMessageBox"
+FORMATO_PCT = '0.0" %"'                    # número con un decimal y el símbolo (D13 + decisión L26)
 
 
 def _importar():
@@ -84,6 +85,34 @@ class NombreArchivoTest(unittest.TestCase):
         export = _importar()
         self.assertEqual(export.nombre_archivo_acumulado((2026, 11), (2026, 11)), "Metas2027_Acumulado_Noviembre_2026.xlsx")
 
+    def test_acumulado_con_regional_la_incluye_sin_acentos_y_sin_espacios(self):
+        export = _importar()
+        self.assertEqual(export.nombre_archivo_acumulado((2026, 9), (2026, 12), "Chiriquí"),
+                         "Metas2027_Acumulado_Chiriqui_Septiembre_2026_a_Diciembre_2026.xlsx")
+        self.assertEqual(export.nombre_archivo_acumulado((2026, 9), (2026, 12), "Los Santos"),
+                         "Metas2027_Acumulado_Los_Santos_Septiembre_2026_a_Diciembre_2026.xlsx")
+        self.assertEqual(export.nombre_archivo_acumulado((2026, 11), (2026, 11), "Panamá Oeste"),
+                         "Metas2027_Acumulado_Panama_Oeste_Noviembre_2026.xlsx")
+
+    def test_acumulado_sin_regional_o_todas_no_agrega_nada(self):
+        export = _importar()
+        base_ = "Metas2027_Acumulado_Septiembre_2026_a_Diciembre_2026.xlsx"
+        for regional in (None, "", "   "):
+            self.assertEqual(export.nombre_archivo_acumulado((2026, 9), (2026, 12), regional), base_)
+
+    def test_la_regional_no_deja_caracteres_peligrosos_en_el_nombre(self):
+        export = _importar()
+        nombre = export.nombre_archivo_acumulado((2026, 9), (2026, 12), 'Ñandú/Norte: "A"*?<>|'+chr(92)+'x')
+        self.assertTrue(nombre.startswith("Metas2027_Acumulado_") and nombre.endswith("_Septiembre_2026_a_Diciembre_2026.xlsx"))
+        for malo in ' /:*?"<>|' + chr(92):
+            self.assertNotIn(malo, nombre)
+        self.assertTrue(nombre.isascii())
+        self.assertIn("Nandu_Norte", nombre)
+
+    def test_vista_nacional_conserva_su_nombre(self):
+        export = _importar()
+        self.assertEqual(export.nombre_archivo_nacional(2026, 12), "Metas2027_Diciembre_2026.xlsx")
+
 
 # ---------------------------------------------------------------------------
 # Libro de «Vista nacional»
@@ -126,7 +155,7 @@ class LibroNacionalTest(unittest.TestCase):
         for r in range(2, hoja.max_row + 1):
             for c in (5, 7, 10):
                 self.assertTrue(es_numero(hoja.cell(r, c).value))
-                self.assertEqual(hoja.cell(r, c).number_format, "0.0")
+                self.assertEqual(hoja.cell(r, c).number_format, FORMATO_PCT)
             for c in (6, 8, 11):
                 self.assertIsInstance(hoja.cell(r, c).value, int)
                 self.assertEqual(hoja.cell(r, c).number_format, "0")
@@ -137,7 +166,7 @@ class LibroNacionalTest(unittest.TestCase):
         hoja = self.guardar(puestos_nac()).active
         por_numero = {hoja.cell(r, 2).value: r for r in range(2, hoja.max_row + 1)}
         self.assertEqual(hoja.cell(por_numero[613], 14).value, 65.0)
-        self.assertEqual(hoja.cell(por_numero[613], 14).number_format, "0.0")
+        self.assertEqual(hoja.cell(por_numero[613], 14).number_format, FORMATO_PCT)
         self.assertEqual(hoja.cell(por_numero[700], 14).value, "sin registros")     # sin informe
         self.assertEqual(hoja.cell(por_numero[701], 14).value, "sin registros")     # sin registros en diciembre
 
@@ -235,9 +264,9 @@ class LibroAcumuladoTest(unittest.TestCase):
                 if valor == "—":
                     continue
                 self.assertTrue(es_numero(valor))
-                self.assertEqual(hoja.cell(r, c).number_format, "0.0")
+                self.assertEqual(hoja.cell(r, c).number_format, FORMATO_PCT)
             self.assertTrue(es_numero(hoja.cell(r, 10).value))
-            self.assertEqual(hoja.cell(r, 10).number_format, "0.0")
+            self.assertEqual(hoja.cell(r, 10).number_format, FORMATO_PCT)
             self.assertEqual(hoja.cell(r, 1).number_format, "0")
             self.assertEqual(hoja.cell(r, 2).number_format, "0")
         por_numero = {hoja.cell(r, 2).value: r for r in range(2, hoja.max_row + 1)}
@@ -480,10 +509,17 @@ class ExportarAcumuladoTest(acu.AcuBase, PruebaConDialogo):
     def test_exporta_solo_lo_filtrado_por_regional_y_busqueda(self):
         ruta = self.ruta_elegida()
         v = self.vista(self.abrir())
+        v.btn_exportar.click()
+        self.assertEqual(self.dialogo.call_args[0][2], "Metas2027_Acumulado_Septiembre_2026_a_Diciembre_2026.xlsx")
         v.combo_regional.setCurrentIndex(v.combo_regional.findText("Chiriquí"))
         v.btn_exportar.click()
+        self.assertEqual(self.dialogo.call_args[0][2], "Metas2027_Acumulado_Chiriqui_Septiembre_2026_a_Diciembre_2026.xlsx")
         hoja = hoja_de(ruta)[1]
         self.assertEqual([hoja.cell(r, 2).value for r in range(2, hoja.max_row + 1)], [4, 273])
+        v.combo_regional.setCurrentIndex(0)                      # «Todas las regionales»: vuelve el nombre sin regional
+        v.btn_exportar.click()
+        self.assertEqual(self.dialogo.call_args[0][2], "Metas2027_Acumulado_Septiembre_2026_a_Diciembre_2026.xlsx")
+        v.combo_regional.setCurrentIndex(v.combo_regional.findText("Chiriquí"))
         v.buscador.setText("boq")
         v.btn_exportar.click()
         hoja = hoja_de(ruta)[1]
