@@ -594,12 +594,12 @@ class ClicEnFilaTest(AcuBase):
 
 
 class ExportarTest(AcuBase):
-    def test_boton_presente_pero_deshabilitado_hasta_t11(self):
+    def test_boton_exportar_presente_y_habilitado_con_datos(self):
         v = self.vista(self.abrir())
         self.assertIsInstance(v.btn_exportar, QPushButton)
         self.assertEqual(v.btn_exportar.text(), "📥 Exportar Excel")
-        self.assertFalse(v.btn_exportar.isEnabled())
-        self.assertEqual(v.btn_exportar.toolTip(), "Disponible en T11")
+        self.assertTrue(v.btn_exportar.isEnabled())                          # T11: con datos se puede exportar (ver test_metas2027_export)
+        self.assertNotIn("T11", v.btn_exportar.toolTip())
 
 
 class EstadosTest(AcuBase):

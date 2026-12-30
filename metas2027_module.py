@@ -11,7 +11,8 @@ Qué hace este módulo
 * Carga de datos en segundo plano con los hilos de `metas2027_datos` (T2): lo propio (Infoplaza cargada) lee
   del cuatrimestre local (D14) y baja el resto de Supabase; cualquier otra Infoplaza y lo nacional, solo de
   Supabase. La UI nunca espera: cada pestaña muestra cargando / vacío / error (con «Reintentar») o su vista.
-* Solo lee. Nada de este módulo escribe en la nube.
+* Solo lee. Nada de este módulo escribe en la nube. Lo único que escribe es el .xlsx que el usuario pide con
+  «📥 Exportar Excel» (T11, `metas2027_export`, en la carpeta que elija en «Guardar como»).
 
 Cómo se enchufan las vistas (T6-T10)
 ------------------------------------
@@ -57,11 +58,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedLayout, QStyledItemDelegate, QTabWidget,
+    QAbstractItemView, QComboBox, QCompleter, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedLayout, QStyledItemDelegate, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import metas2027_evaluacion as evaluacion
+import metas2027_export as exportacion
 import metas2027_reglas as reglas
 
 PRECARGA_RETARDO_INICIO_MS = 3000   # ms: con el Modo Guerrero ya activo al arrancar, la precarga espera a que la ventana esté lista
@@ -961,7 +963,34 @@ ROL_COLOR = Qt.UserRole + 5              # color del texto (el de la banda en la
 TEXTO_TODAS_REGIONALES = "Todas las regionales"
 TEXTO_SIN_REGISTROS = "sin registros"
 TEXTO_EXPORTAR = "📥 Exportar Excel"
-TOOLTIP_EXPORTAR = "Disponible en T11"
+TOOLTIP_EXPORTAR = "Guarda en Excel la tabla tal como se ve, con el filtro y la búsqueda actuales"
+TOOLTIP_EXPORTAR_VACIO = "No hay filas para exportar"
+TITULO_EXPORTAR = "Exportar a Excel"
+FILTRO_EXCEL = "Excel (*.xlsx)"
+
+
+def _exportar_excel(padre, nombre_defecto: str, construir_tabla) -> Optional[str]:
+    """Pide dónde guardar (diálogo «Guardar como», nombre por defecto) y escribe la tabla; avisa del resultado.
+
+    Cancelar no escribe ni avisa. Un fallo (carpeta inexistente, archivo abierto en Excel, …) sale como mensaje de
+    error y no rompe la vista. Solo escribe el archivo elegido: no hay red ni nube. Devuelve la ruta o None.
+    """
+    ruta, _ = QFileDialog.getSaveFileName(padre, TITULO_EXPORTAR, nombre_defecto, FILTRO_EXCEL)
+    if not ruta:
+        return None
+    if not ruta.lower().endswith(".xlsx"):
+        ruta += ".xlsx"
+    try:
+        exportacion.guardar_excel(construir_tabla(), ruta)
+    except Exception as error:                     # noqa: BLE001 - cualquier fallo de disco / libro se muestra al usuario
+        QMessageBox.critical(padre, "Error", f"Fallo al exportar: {error}")
+        return None
+    QMessageBox.information(padre, "Éxito", f"Exportación a Excel completada:\n{ruta}")
+    return ruta
+
+
+def _encabezados(tabla: QTableWidget) -> List[str]:
+    return [tabla.horizontalHeaderItem(c).text() for c in range(tabla.columnCount())]
 COL_NUMERO, COL_NOMBRE, COL_REGIONAL = 1, 2, 3
 COL_PENDIENTES = (6, 8, 9)               # Formac., Redes y Desafío: «—» (D12)
 COL_TOTAL = 10
@@ -1080,6 +1109,8 @@ class VistaNacional(QScrollArea):
         self.numeros: List[int] = []
         self.resumen = None
         self.filas: List[Any] = []
+        self._puestos: List[Any] = []              # el ranking que la tabla muestra ahora (lo que se exporta)
+        self._mes = ctx.mes
         self._regional, self._busqueda = regional or "", busqueda or ""
 
         nacional = ctx.nacional
@@ -1266,8 +1297,7 @@ class VistaNacional(QScrollArea):
         self.buscador.setText(self._busqueda)
         self.btn_exportar = QPushButton(TEXTO_EXPORTAR)
         self.btn_exportar.setObjectName("M27Exportar")
-        self.btn_exportar.setEnabled(False)               # T11 lo conecta
-        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR)
+        self.btn_exportar.clicked.connect(self._exportar)
         cabecera.addWidget(self.combo_regional)
         cabecera.addWidget(self.buscador)
         cabecera.addWidget(self.btn_exportar)
@@ -1348,7 +1378,7 @@ class VistaNacional(QScrollArea):
 
     def _llenar(self):
         """Vuelve a pintar la tabla con el filtro y la búsqueda actuales (`evaluacion.ranking`, puestos seguidos, D4)."""
-        puestos = evaluacion.ranking(self.filas, self._regional or None, self._busqueda)
+        puestos = self._puestos = evaluacion.ranking(self.filas, self._regional or None, self._busqueda)
         tabla = self.tabla
         tabla.setUpdatesEnabled(False)
         tabla.clearContents()
@@ -1377,6 +1407,13 @@ class VistaNacional(QScrollArea):
         self.lbl_conteo.setText(f"{len(puestos)} de {total_filas} Infoplaza{'' if total_filas == 1 else 's'}")
         tabla.setVisible(bool(puestos))
         self.lbl_sin_resultados.setVisible(not puestos)
+        self.btn_exportar.setEnabled(bool(puestos))
+        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR if puestos else TOOLTIP_EXPORTAR_VACIO)
+
+    def _exportar(self, *_):
+        """«📥 Exportar Excel» (D11): las filas visibles del ranking (regional y búsqueda aplicadas), con los mismos encabezados."""
+        nombre = exportacion.nombre_archivo_nacional(*self._mes)
+        _exportar_excel(self, nombre, lambda: exportacion.tabla_nacional(self._puestos, _encabezados(self.tabla)))
 
     def celda(self, fila: int, columna: int) -> Tuple[str, Optional[str], Optional[str]]:
         """(texto, segunda línea, color del chip) de una celda del ranking; lo que no tiene es None."""
@@ -1663,6 +1700,7 @@ class VistaAcumulado(_VistaRango):
         self._cb_abrir = al_abrir_infoplaza or (lambda numero: None)
         self.resultado = None
         self.filas: List[Any] = []
+        self._visibles: List[Any] = []             # las filas que la tabla muestra ahora (lo que se exporta)
         super().__init__(ctx, desde, hasta, regional, busqueda, al_cambiar, parent)
 
     def _preparar(self, ctx):
@@ -1689,8 +1727,7 @@ class VistaAcumulado(_VistaRango):
         fila.addStretch(1)
         self.btn_exportar = QPushButton(TEXTO_EXPORTAR)
         self.btn_exportar.setObjectName("M27Exportar")
-        self.btn_exportar.setEnabled(False)               # T11 lo conecta
-        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR)
+        self.btn_exportar.clicked.connect(self._exportar)
         fila.addWidget(self.btn_exportar)
         self.combo_regional.currentIndexChanged.connect(self._al_cambiar_regional)
 
@@ -1812,6 +1849,14 @@ class VistaAcumulado(_VistaRango):
         self.lbl_conteo.setText(f"{len(visibles)} de {total} Infoplaza{'' if total == 1 else 's'}")
         tabla.setVisible(bool(visibles))
         self.lbl_sin_resultados.setVisible(not visibles)
+        self._visibles = visibles
+        self.btn_exportar.setEnabled(bool(visibles))
+        self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR if visibles else TOOLTIP_EXPORTAR_VACIO)
+
+    def _exportar(self, *_):
+        """«📥 Exportar Excel» (D11): las filas visibles (regional y búsqueda aplicadas) con las columnas del rango."""
+        nombre = exportacion.nombre_archivo_acumulado(self.desde, self.hasta)
+        _exportar_excel(self, nombre, lambda: exportacion.tabla_acumulado(self._visibles, _encabezados(self.tabla)))
 
     # ----- interacción -----
     def _al_buscar(self, texto: str):
