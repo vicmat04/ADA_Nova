@@ -28,7 +28,7 @@ sys.path.insert(0, str(RAIZ))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from openpyxl import load_workbook  # noqa: E402
-from PyQt5.QtCore import Qt  # noqa: E402
+from PyQt5.QtCore import QPoint, QUrl, Qt  # noqa: E402
 from PyQt5.QtTest import QTest  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QPushButton  # noqa: E402
 
@@ -587,6 +587,163 @@ class DinamizadorSinCambiosTest(CuadroBase):
 
 
 # ---------------------------------------------------------------------------
+# Orden por clic en el encabezado (el Cuadro real tiene `setSortingEnabled(True)`)
+# ---------------------------------------------------------------------------
+ORDENABLES = [
+    fila_p(10, "Bugaba", "Chiriquí", "Chiriquí", 100.0, TODOS_LOS_VALORES, TODOS_LOS_MESES),                       # 10/10 · 10/10
+    fila_p(2, "Alanje", "Chiriquí", "Bocas del Toro", 71.9, {"pv_usuario": 100}, TODOS_LOS_MESES[:2]),             # 2/10 · 1/10
+    fila_p(100, "Tolé", "Panamá", "Panamá Oeste", 9.5, {}, TODOS_LOS_MESES[:9]),                                   # 9/10 · 0/10
+    fila_p(33, "Chitré", "Los Santos", "Herrera", 45.0, {"pv_usuario": 100, "pv_dinamizador": 20, "mesas": 3},
+           TODOS_LOS_MESES[:5]),                                                                                    # 5/10 · 3/10
+]
+POR_DEFECTO = [10, 2, 33, 100]                                  # Progreso (%) descendente: 100.0, 71.9, 45.0, 9.5
+
+
+class OrdenPorEncabezadoTest(CuadroBase):
+    def abrir(self, filas=None):
+        return self.vista(self.abrir_gue(ORDENABLES if filas is None else filas))
+
+    @staticmethod
+    def clic_encabezado(v, columna):
+        h = v.tabla.horizontalHeader()
+        QTest.mouseClick(h.viewport(), Qt.LeftButton, Qt.NoModifier,
+                         QPoint(h.sectionViewportPosition(columna) + h.sectionSize(columna) // 2, 5))
+
+    def comprobar_coherencia(self, v):
+        """Tras ordenar: `#` es 1..n, `numeros` sigue a la tabla y cada fila conserva sus propios datos."""
+        n = v.tabla.rowCount()
+        self.assertEqual(self.columna(v, 0), [str(i) for i in range(1, n + 1)])
+        self.assertEqual(v.numeros, [int(t) for t in self.columna(v, 1)])
+        por_numero = {f["infoplaza_numero"]: f for f in ORDENABLES}
+        for r, numero in enumerate(v.numeros):
+            if numero in por_numero:
+                self.assertEqual(v.celda(r, 2)[0], por_numero[numero]["nombre_infoplaza"])
+        self.assertEqual([r.numero for r in v.orden], v.numeros)
+
+    def test_la_tabla_es_ordenable_y_el_encabezado_clicable_con_el_indicador_en_progreso_descendente(self):
+        v = self.abrir()
+        self.assertTrue(v.tabla.isSortingEnabled())
+        h = v.tabla.horizontalHeader()
+        self.assertTrue(h.sectionsClickable())
+        self.assertTrue(h.isSortIndicatorShown())
+        self.assertEqual((h.sortIndicatorSection(), h.sortIndicatorOrder()), (modulo.COL_HIST_PROGRESO, Qt.DescendingOrder))
+        self.assertEqual(v.numeros, POR_DEFECTO)
+
+    def test_las_otras_tablas_de_metas_2027_siguen_sin_orden_por_encabezado(self):
+        for columnas in (modulo.COLUMNAS_RANKING,):
+            tabla, _ = modulo._nueva_tabla(columnas, modulo.paleta(False))
+            self.assertFalse(tabla.isSortingEnabled())
+            self.assertFalse(tabla.horizontalHeader().sectionsClickable())
+
+    def test_id_ordena_como_numero_no_como_texto(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertEqual(v.numeros, [2, 10, 33, 100])                  # como texto sería 10, 100, 2, 33
+        self.comprobar_coherencia(v)
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertEqual(v.numeros, [100, 33, 10, 2])
+        self.comprobar_coherencia(v)
+
+    def test_progreso_ordena_como_numero(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_PROGRESO)               # ya estaba descendente: pasa a ascendente
+        self.assertEqual(v.numeros, [100, 33, 2, 10])                  # como texto: "100.0%" iría antes que "9.5%" … y "71.9%" después
+        self.comprobar_coherencia(v)
+        self.clic_encabezado(v, modulo.COL_HIST_PROGRESO)
+        self.assertEqual(v.numeros, POR_DEFECTO)
+
+    def test_meses_subidos_y_metas_al_100_ordenan_por_su_cantidad(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_MESES)
+        self.assertEqual(v.numeros, [2, 33, 100, 10])                  # 2/10, 5/10, 9/10, 10/10 (como texto, «10/10» iría primero)
+        self.comprobar_coherencia(v)
+        self.clic_encabezado(v, modulo.COL_HIST_METAS)
+        self.assertEqual(v.numeros, [100, 2, 33, 10])                  # 0, 1, 3, 10 metas
+        self.comprobar_coherencia(v)
+        self.clic_encabezado(v, modulo.COL_HIST_METAS)
+        self.assertEqual(v.numeros, [10, 33, 2, 100])
+
+    def test_columnas_de_texto_ordenan_alfabeticamente(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_NOMBRE)
+        self.assertEqual(v.numeros, [2, 10, 33, 100])                  # Alanje, Bugaba, Chitré, Tolé
+        self.clic_encabezado(v, modulo.COL_HIST_REGIONAL)
+        self.assertEqual([v.celda(r, 3)[0] for r in range(4)], ["Chiriquí", "Chiriquí", "Los Santos", "Panamá"])
+        self.clic_encabezado(v, modulo.COL_HIST_PROVINCIA)
+        self.assertEqual([v.celda(r, 4)[0] for r in range(4)], ["Bocas del Toro", "Chiriquí", "Herrera", "Panamá Oeste"])
+        self.comprobar_coherencia(v)
+        self.clic_encabezado(v, modulo.COL_HIST_ESTADO)
+        self.assertEqual([v.celda(r, 6)[0] for r in range(4)], ["BUENO", "BUENO", "EXCELENTE", "NECESITA ATENCION"])
+        self.comprobar_coherencia(v)
+
+    def test_el_numero_de_fila_sigue_la_posicion_y_no_viaja_con_la_infoplaza(self):
+        """Como el encabezado vertical del Cuadro: tras ordenar, la primera fila es la 1."""
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertEqual(self.columna(v, 0), ["1", "2", "3", "4"])
+        self.assertEqual(self.columna(v, 1), ["2", "10", "33", "100"])
+
+    def test_clic_en_una_fila_tras_ordenar_elige_la_infoplaza_de_esa_fila(self):
+        w = self.abrir_gue(ORDENABLES)
+        v = self.vista(w)
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)                 # [2, 10, 33, 100]
+        for fila_, esperado in enumerate([2, 10, 33, 100]):
+            self.clic(v, fila_, modulo.COL_HIST_NOMBRE)
+            self.assertEqual(v.elegida, esperado, fila_)
+            self.assertEqual(w._his_numero, esperado)
+            self.assertEqual(v.delegado.fila_elegida, fila_)
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)                 # descendente: [100, 33, 10, 2]
+        self.clic(v, 0, modulo.COL_HIST_ESTADO)
+        self.assertEqual(v.elegida, 100)
+        self.assertEqual(v.lbl_infoplaza.text().split(" · ")[1], "N.º 100")
+        self.assertEqual(w.pestana_actual(), "hist")
+
+    def test_la_fila_elegida_se_sigue_marcando_al_ordenar(self):
+        v = self.abrir()
+        self.clic(v, 1, 0)                                              # Infoplaza 2 (segunda en el orden por defecto)
+        self.assertEqual(v.elegida, 2)
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertEqual(v.delegado.fila_elegida, v.numeros.index(2))
+
+    def test_filtrar_vuelve_al_orden_por_defecto_como_el_cuadro(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertEqual(v.numeros, [2, 10, 33, 100])
+        v.combo_regional.setCurrentIndex(v.combo_regional.findData("Chiriquí"))
+        self.assertEqual(v.numeros, [10, 2])
+        h = v.tabla.horizontalHeader()
+        self.assertEqual((h.sortIndicatorSection(), h.sortIndicatorOrder()), (modulo.COL_HIST_PROGRESO, Qt.DescendingOrder))
+        self.comprobar_coherencia(v)
+
+    def test_empates_en_el_orden_por_defecto_siguen_por_numero(self):
+        filas = nacional_p()
+        v = self.abrir(filas)
+        self.assertEqual(v.numeros, orden_esperado(filas))
+        self.assertEqual(v.tabla.rowCount(), 431)
+
+    def test_431_filas_se_ordenan_rapido_y_sin_perder_ninguna(self):
+        import time
+        v = self.abrir(nacional_p())
+        t0 = time.perf_counter()
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.clic_encabezado(v, modulo.COL_HIST_NUMERO)
+        self.assertLess(time.perf_counter() - t0, 3.0)
+        self.assertEqual(v.numeros, list(range(431, 0, -1)))
+        self.assertEqual(self.columna(v, 0)[-1], "431")
+
+    def test_ordenar_no_cambia_lo_exportado_ni_lo_que_muestra_el_resto(self):
+        v = self.abrir()
+        self.clic_encabezado(v, modulo.COL_HIST_PROGRESO)
+        self.assertEqual(v.lbl_conteo.text(), "Mostrando 4 de 4 infoplazas")
+        with tempfile.TemporaryDirectory() as d, patch(MENSAJES), patch("metas2027_module.QDesktopServices"), \
+                patch.object(modulo.QFileDialog, "getSaveFileName", return_value=(str(Path(d) / "o.xlsx"), "")):
+            v.btn_exportar.click()
+            libro = load_workbook(Path(d) / "o.xlsx")
+            self.assertEqual([libro.active.cell(r, 1).value for r in range(2, 6)], [2, 10, 33, 100])    # orden de datos
+            libro.close()
+
+
+# ---------------------------------------------------------------------------
 # Exportar Metas a Excel
 # ---------------------------------------------------------------------------
 class ExportarTest(CuadroBase):
@@ -595,7 +752,11 @@ class ExportarTest(CuadroBase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.mensajes = MagicMock()
-        for p in (patch(MENSAJES, self.mensajes),
+        self.escritorio = MagicMock()                          # QDesktopServices: nunca se abre un archivo de verdad
+        self.si, self.no = MagicMock(name="si"), MagicMock(name="no")
+        self.mensajes.return_value.addButton.side_effect = [self.si, self.no]
+        self.mensajes.return_value.clickedButton.return_value = self.no
+        for p in (patch(MENSAJES, self.mensajes), patch("metas2027_module.QDesktopServices", self.escritorio),
                   patch.object(modulo, "ahora_actual", lambda: datetime(2026, 12, 30, 15, 7))):
             p.start()
             self.addCleanup(p.stop)
@@ -621,6 +782,80 @@ class ExportarTest(CuadroBase):
         self.assertTrue(Path(ruta).exists())
         self.mensajes.information.assert_called_once()
         self.assertIn(ruta, self.mensajes.information.call_args[0][2])
+
+    def test_dialogo_y_mensajes_como_el_cuadro_real(self):
+        """Mismo título y filtro del diálogo, mismo aviso de éxito (`MetasTableView.exportar_excel`)."""
+        v = self.vista(self.abrir_cuadro())
+        ruta = self.ruta_elegida()
+        v.btn_exportar.click()
+        args = self.dialogo.call_args[0]
+        self.assertEqual((args[1], args[3]), ("Guardar Excel", "Excel Files (*.xlsx)"))
+        self.assertEqual(self.mensajes.information.call_args[0][1:],
+                         ("Exportar", f"Archivo guardado exitosamente en:\n{ruta}"))
+
+    def test_despues_de_guardar_pregunta_si_se_quiere_abrir_como_el_cuadro_real(self):
+        v = self.vista(self.abrir_cuadro())
+        self.ruta_elegida()
+        v.btn_exportar.click()
+        self.mensajes.assert_called_once_with(v)                               # QMessageBox(self)
+        pregunta = self.mensajes.return_value
+        pregunta.setWindowTitle.assert_called_once_with("Abrir Archivo")
+        pregunta.setText.assert_called_once_with("¿Desea abrir el archivo ahora?")
+        pregunta.setIcon.assert_called_once_with(self.mensajes.Question)
+        self.assertEqual([c[0][0] for c in pregunta.addButton.call_args_list], ["Sí, abrir", "No"])
+        self.assertEqual(pregunta.addButton.call_args_list[0][0][1], self.mensajes.YesRole)
+        self.assertEqual(pregunta.addButton.call_args_list[1][0][1], self.mensajes.NoRole)
+        pregunta.setDefaultButton.assert_called_once_with(self.si)
+        pregunta.exec_.assert_called_once()
+
+    def test_si_responde_que_si_abre_el_archivo_con_el_sistema(self):
+        v = self.vista(self.abrir_cuadro())
+        ruta = self.ruta_elegida()
+        self.mensajes.return_value.clickedButton.return_value = self.si
+        v.btn_exportar.click()
+        self.escritorio.openUrl.assert_called_once()
+        self.assertEqual(self.escritorio.openUrl.call_args[0][0], QUrl.fromLocalFile(ruta))
+
+    def test_si_responde_que_no_o_cancela_el_archivo_no_se_abre(self):
+        v = self.vista(self.abrir_cuadro())
+        self.ruta_elegida()
+        v.btn_exportar.click()                                                   # «No»
+        self.escritorio.openUrl.assert_not_called()
+
+    def test_cancelar_el_dialogo_no_pregunta_ni_abre(self):
+        v = self.vista(self.abrir_cuadro())
+        p = patch.object(modulo.QFileDialog, "getSaveFileName", return_value=("", ""))
+        p.start()
+        self.addCleanup(p.stop)
+        v.btn_exportar.click()
+        self.mensajes.assert_not_called()
+        self.escritorio.openUrl.assert_not_called()
+
+    def test_sin_filas_el_boton_esta_deshabilitado_y_exportar_avisa_como_el_cuadro(self):
+        v = self.vista(self.abrir_cuadro())
+        v.buscador.setText("zzz")
+        self.assertFalse(v.btn_exportar.isEnabled())
+        self.ruta_elegida()
+        v._exportar()                                                            # por si se llamara por otra vía
+        self.mensajes.information.assert_called_once()
+        self.assertEqual(self.mensajes.information.call_args[0][1:], ("Exportar", "No hay datos para exportar."))
+        self.dialogo.assert_not_called()
+        self.assertEqual(list(Path(self.dir.name).iterdir()), [])
+
+    def test_el_encabezado_del_archivo_es_simple_como_el_del_cuadro_real(self):
+        """El Cuadro real escribe con pandas: encabezado sin negrita ni relleno, sin panel inmovilizado ni anchos."""
+        v = self.vista(self.abrir_cuadro())
+        ruta = self.ruta_elegida()
+        v.btn_exportar.click()
+        libro = load_workbook(ruta)
+        hoja = libro.active
+        for celda in hoja[1]:
+            self.assertFalse(celda.font.b, celda.coordinate)
+            self.assertIsNone(celda.fill.fill_type, celda.coordinate)
+            self.assertIsNone(celda.alignment.horizontal, celda.coordinate)
+        self.assertIsNone(hoja.freeze_panes)
+        self.assertEqual(dict(hoja.column_dimensions), {})
+        libro.close()
 
     def test_libro_con_las_columnas_del_cuadro_y_las_filas_filtradas_en_orden_de_datos(self):
         filas = nacional_p(40)
@@ -677,7 +912,8 @@ class ExportarTest(CuadroBase):
         self.addCleanup(p.stop)
         v.btn_exportar.click()
         self.mensajes.critical.assert_called_once()
-        self.assertIn("Fallo al exportar", self.mensajes.critical.call_args[0][2])
+        self.assertEqual(self.mensajes.critical.call_args[0][1], "Error")
+        self.assertTrue(self.mensajes.critical.call_args[0][2].startswith("Error al exportar: "))
 
     def test_exportar_no_cambia_lo_que_muestra_la_tabla(self):
         v = self.vista(self.abrir_cuadro())
@@ -829,6 +1065,68 @@ class DiferencialCuadroTest(CuadroBase):
             self.assertEqual(set(v.numeros), real, (regional, provincia, texto))
             self.assertEqual(v.lbl_conteo.text(), self.real.lbl_info_pie.text(), (regional, provincia, texto))
             self.assertEqual(self.opciones(v.combo_provincia), self.opciones(self.real.combo_prov), (regional, provincia, texto))
+
+    def test_el_encabezado_es_clicable_y_ordena_como_el_real(self):
+        v = self.vista(self.abrir_gue(self.filas))
+        t_real, t_mia = self.real.table, v.tabla
+        self.assertTrue(t_real.isSortingEnabled())
+        self.assertTrue(t_mia.isSortingEnabled())
+        self.assertTrue(t_real.horizontalHeader().sectionsClickable())
+        self.assertTrue(t_mia.horizontalHeader().sectionsClickable())
+        self.assertEqual(t_mia.horizontalHeader().isSortIndicatorShown(), t_real.horizontalHeader().isSortIndicatorShown())
+        # orden inicial: Progreso (%) descendente (la columna 4 del Cuadro es la 5 aquí, por el «#»)
+        self.assertEqual((t_real.horizontalHeader().sortIndicatorSection(), t_real.horizontalHeader().sortIndicatorOrder()),
+                         (4, Qt.DescendingOrder))
+        self.assertEqual((t_mia.horizontalHeader().sortIndicatorSection(), t_mia.horizontalHeader().sortIndicatorOrder()),
+                         (modulo.COL_HIST_PROGRESO, Qt.DescendingOrder))
+        # clic en «Progreso (%)»: ascendente, otro clic: descendente; misma secuencia de Infoplazas que el Cuadro real
+        for _ in range(2):
+            QTest.mouseClick(t_real.horizontalHeader().viewport(), Qt.LeftButton, Qt.NoModifier,
+                             QPoint(t_real.horizontalHeader().sectionViewportPosition(4) + 5, 5))
+            h = t_mia.horizontalHeader()
+            QTest.mouseClick(h.viewport(), Qt.LeftButton, Qt.NoModifier,
+                             QPoint(h.sectionViewportPosition(modulo.COL_HIST_PROGRESO) + 5, 5))
+            self.assertEqual(t_mia.horizontalHeader().sortIndicatorOrder(), t_real.horizontalHeader().sortIndicatorOrder())
+            self.assertEqual([int(t_real.item(r, 0).text()) for r in range(t_real.rowCount())], v.numeros)
+
+    def test_el_excel_filtrado_por_regional_es_el_del_cuadro_real(self):
+        v = self.vista(self.abrir_gue(self.filas))
+        self.real.combo_reg.setCurrentText("Veraguas")
+        v.combo_regional.setCurrentIndex(v.combo_regional.findText("Veraguas"))
+        self.assertEqual(v.lbl_conteo.text(), self.real.lbl_info_pie.text())
+        with tempfile.TemporaryDirectory() as d:
+            ruta_real, ruta_mia = str(Path(d) / "real.xlsx"), str(Path(d) / "mia.xlsx")
+            with patch.object(self.mc.QFileDialog, "getSaveFileName", return_value=(ruta_real, "")) as dialogo_real, \
+                    patch.object(self.mc, "QMessageBox") as mensajes_real, patch.object(self.mc, "QDesktopServices"):
+                self.real.exportar_excel()
+            with patch.object(modulo.QFileDialog, "getSaveFileName", return_value=(ruta_mia, "")) as dialogo_mio, \
+                    patch(MENSAJES) as mensajes_mios, patch("metas2027_module.QDesktopServices"):
+                v.btn_exportar.click()
+            # mismo diálogo y mismos avisos (el nombre por defecto es el único cambio a propósito)
+            self.assertEqual((dialogo_mio.call_args[0][1], dialogo_mio.call_args[0][3]),
+                             (dialogo_real.call_args[0][1], dialogo_real.call_args[0][3]))
+            self.assertEqual(mensajes_mios.information.call_args[0][1], mensajes_real.information.call_args[0][1])
+            self.assertEqual(mensajes_mios.information.call_args[0][2].split(":\n")[0],
+                             mensajes_real.information.call_args[0][2].split(":\n")[0])
+            self.assertEqual(mensajes_mios.return_value.setText.call_args, mensajes_real.return_value.setText.call_args)
+            real, mia = load_workbook(ruta_real), load_workbook(ruta_mia)
+            hr, hm = real.active, mia.active
+            self.assertGreater(hr.max_row, 10)
+            self.assertEqual(hm.title, hr.title)
+            self.assertEqual((hm.max_row, hm.max_column), (hr.max_row, hr.max_column))
+            for r in range(1, hr.max_row + 1):
+                for c in range(1, hr.max_column + 1):
+                    a, b = hm.cell(r, c), hr.cell(r, c)
+                    if isinstance(b.value, float):
+                        self.assertAlmostEqual(a.value, b.value, places=6, msg=(r, c))
+                    else:
+                        self.assertEqual(a.value, b.value, (r, c))
+                    self.assertEqual((a.number_format, a.font.b, a.fill.fill_type, a.alignment.horizontal),
+                                     (b.number_format, b.font.b, b.fill.fill_type, b.alignment.horizontal), (r, c))
+            self.assertEqual(hm.freeze_panes, hr.freeze_panes)
+            self.assertEqual(dict(hm.column_dimensions).keys(), dict(hr.column_dimensions).keys())
+            real.close()
+            mia.close()
 
     def test_el_excel_tiene_las_mismas_hojas_columnas_filas_y_formatos_que_el_del_cuadro(self):
         v = self.vista(self.abrir_gue(self.filas))

@@ -52,13 +52,14 @@ import atexit
 import re
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, pyqtSignal, pyqtSlot
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygon
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt5.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (
     QAbstractItemView, QComboBox, QCompleter, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedLayout, QStyledItemDelegate, QTabWidget,
@@ -1022,6 +1023,7 @@ ROL_NEGRITA = Qt.UserRole + 3
 ROL_APAGADO = Qt.UserRole + 4
 ROL_COLOR = Qt.UserRole + 5              # color del texto (el de la banda en las celdas de «Acumulado»)
 ROL_PROGRESO = Qt.UserRole + 6           # progreso (0-110) de la celda «Progreso (%)» del cuadro final: texto + barra
+ROL_ORDEN = Qt.UserRole + 7              # clave de orden de la celda del cuadro final (número, o texto sin acentos)
 TEXTO_TODAS_REGIONALES = "Todas las regionales"
 TEXTO_SIN_REGISTROS = "sin registros"
 TEXTO_EXPORTAR = "📥 Exportar Excel"
@@ -1049,6 +1051,35 @@ def _exportar_excel(padre, nombre_defecto: str, construir_tabla) -> Optional[str
         QMessageBox.critical(padre, "Error", f"Fallo al exportar: {error}")
         return None
     QMessageBox.information(padre, "Éxito", f"Exportación a Excel completada:\n{ruta}")
+    return ruta
+
+
+def _exportar_como_el_cuadro(padre, nombre_defecto: str, construir_tabla) -> Optional[str]:
+    """«Exportar Metas a Excel» tal como lo hace el Cuadro de Metas (`MetasTableView.exportar_excel`): diálogo «Guardar
+    Excel» (filtro «Excel Files (*.xlsx)»), aviso «Archivo guardado exitosamente en:», la pregunta «¿Desea abrir el
+    archivo ahora?» (si responde «Sí, abrir», el sistema abre el archivo) y «Error al exportar: …» ante un fallo.
+    Cancelar no escribe ni avisa. Solo escribe el archivo elegido. Devuelve la ruta o None."""
+    ruta, _ = QFileDialog.getSaveFileName(padre, "Guardar Excel", nombre_defecto, "Excel Files (*.xlsx)")
+    if not ruta:
+        return None
+    if not ruta.lower().endswith(".xlsx"):
+        ruta += ".xlsx"
+    try:
+        exportacion.guardar_excel_cuadro(construir_tabla(), ruta)
+        QMessageBox.information(padre, "Exportar", f"Archivo guardado exitosamente en:\n{ruta}")
+        pregunta = QMessageBox(padre)
+        pregunta.setWindowTitle("Abrir Archivo")
+        pregunta.setText("¿Desea abrir el archivo ahora?")
+        pregunta.setIcon(QMessageBox.Question)
+        btn_si = pregunta.addButton("Sí, abrir", QMessageBox.YesRole)
+        pregunta.addButton("No", QMessageBox.NoRole)
+        pregunta.setDefaultButton(btn_si)
+        pregunta.exec_()
+        if pregunta.clickedButton() == btn_si:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(ruta))
+    except Exception as error:                     # noqa: BLE001 - cualquier fallo de disco / libro se muestra al usuario
+        QMessageBox.critical(padre, "Error", f"Error al exportar: {error}")
+        return None
     return ruta
 
 
@@ -2177,6 +2208,22 @@ def resultado_historico(fila: Dict[str, Any]) -> ResultadoHistorico:
                               fila_cuadro(fila))
 
 
+def _clave_texto(texto: str) -> str:
+    """Clave para ordenar texto: sin acentos ni mayúsculas («Penonomé» junto a «Penonome»)."""
+    return unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii").casefold()
+
+
+class _ItemCuadro(QTableWidgetItem):
+    """Celda del cuadro final: al ordenar por encabezado se compara por `ROL_ORDEN` (ID, Progreso, «n/10» como número),
+    no por el texto mostrado."""
+
+    def __lt__(self, otro):
+        a, b = self.data(ROL_ORDEN), otro.data(ROL_ORDEN)
+        if a is None or b is None:
+            return super().__lt__(otro)
+        return a < b
+
+
 class VistaHistorico(QScrollArea):
     """Cuerpo de «Histórico 2025–2026» (S12, solo lectura) para el Dinamizador y el Modo Guerrero.
 
@@ -2434,6 +2481,7 @@ class VistaHistorico(QScrollArea):
         self.tabla.viewport().installEventFilter(self)
         self.tabla.entered.connect(self._al_entrar_en_fila)
         self.tabla.cellClicked.connect(self._al_clic_en_fila)
+        self.tabla.model().layoutChanged.connect(self._tras_ordenar)       # el orden por encabezado mueve las filas
         caja.addWidget(self.tabla)
         self.lbl_sin_resultados = _etiqueta("Sin resultados.", "M27Vacio")
         caja.addWidget(self.lbl_sin_resultados)
@@ -2479,27 +2527,41 @@ class VistaHistorico(QScrollArea):
         self.orden = visibles = self._filtradas()
         tabla = self.tabla
         tabla.setUpdatesEnabled(False)
+        tabla.setSortingEnabled(False)                 # se llena en el orden por defecto y luego se activa el orden por encabezado
         tabla.clearContents()
         tabla.setRowCount(len(visibles))
         self.numeros = []
         for fila, r in enumerate(visibles):
             self.numeros.append(r.numero)
             c = r.cuadro
-            tabla.setItem(fila, 0, VistaNacional._item(str(fila + 1), apagado=True))
-            tabla.setItem(fila, COL_HIST_NUMERO, self._celda(str(r.numero), centrada=True))
-            nombre = self._celda(r.nombre or f"Infoplaza {r.numero}")
+            tabla.setItem(fila, 0, self._celda(str(fila + 1), apagado=True, orden=fila))
+            tabla.setItem(fila, COL_HIST_NUMERO, self._celda(str(r.numero), centrada=True, orden=r.numero))
+            nombre = self._celda(r.nombre or f"Infoplaza {r.numero}", orden=_clave_texto(r.nombre or f"Infoplaza {r.numero}"))
             nombre.setToolTip(nombre.text())
             tabla.setItem(fila, COL_HIST_NOMBRE, nombre)
-            tabla.setItem(fila, COL_HIST_REGIONAL, self._celda(r.regional or "S/R"))
-            tabla.setItem(fila, COL_HIST_PROVINCIA, self._celda(c.provincia or "S/P"))
-            progreso = self._celda(f"{c.avance:.1f}%")
+            regional = r.regional or "S/R"
+            tabla.setItem(fila, COL_HIST_REGIONAL, self._celda(regional, orden=_clave_texto(regional)))
+            provincia = c.provincia or "S/P"
+            tabla.setItem(fila, COL_HIST_PROVINCIA, self._celda(provincia, orden=_clave_texto(provincia)))
+            progreso = self._celda(f"{c.avance:.1f}%", orden=c.avance_decimas)
             progreso.setData(ROL_PROGRESO, c.avance)
             progreso.setData(ROL_COLOR, c.color)
             tabla.setItem(fila, COL_HIST_PROGRESO, progreso)
-            tabla.setItem(fila, COL_HIST_ESTADO, self._celda(c.estado_texto, centrada=True, color=c.color))
-            tabla.setItem(fila, COL_HIST_MESES, self._celda(f"{c.meses_subidos}/{c.meses_total}", centrada=True))
-            tabla.setItem(fila, COL_HIST_METAS, self._celda(f"{c.metas_completas}/{c.metas_total}", centrada=True))
+            tabla.setItem(fila, COL_HIST_ESTADO, self._celda(c.estado_texto, centrada=True, color=c.color,
+                                                             orden=_clave_texto(c.estado_texto)))
+            tabla.setItem(fila, COL_HIST_MESES, self._celda(f"{c.meses_subidos}/{c.meses_total}", centrada=True,
+                                                            orden=c.meses_subidos))
+            tabla.setItem(fila, COL_HIST_METAS, self._celda(f"{c.metas_completas}/{c.metas_total}", centrada=True,
+                                                            orden=c.metas_completas))
         tabla.setFixedHeight(ALTO_ENCABEZADO + ALTO_FILA * len(visibles) + 2)
+        # Como `rebuild_table` del Cuadro: cada vez que cambia lo visible vuelve el orden por Progreso (%) descendente
+        # (las filas ya entraron en ese orden, con los empates por N.º; el orden es estable); el encabezado queda clicable.
+        encabezado = tabla.horizontalHeader()
+        encabezado.blockSignals(True)
+        encabezado.setSortIndicator(COL_HIST_PROGRESO, Qt.DescendingOrder)
+        encabezado.blockSignals(False)
+        tabla.setSortingEnabled(True)
+        encabezado.setSectionsClickable(True)
         tabla.setUpdatesEnabled(True)
         self.lbl_conteo.setText(f"Mostrando {len(visibles)} de {len(self.resultados)} infoplazas")
         tabla.setVisible(bool(visibles))
@@ -2507,15 +2569,43 @@ class VistaHistorico(QScrollArea):
         self.btn_exportar.setEnabled(bool(visibles))
         self.btn_exportar.setToolTip(TOOLTIP_EXPORTAR_CUADRO if visibles else TOOLTIP_EXPORTAR_VACIO)
         self.btn_limpiar.setVisible(bool(self._regional or self._provincia or self._busqueda.strip()))
-        self._marcar_elegida()
+        self._tras_ordenar()
 
     @staticmethod
-    def _celda(texto: str, centrada: bool = False, color: Optional[str] = None) -> QTableWidgetItem:
-        """Celda del cuadro: ID, Estado y contadores centrados, el resto a la izquierda, como en el Cuadro de Metas."""
-        item = VistaNacional._item(texto, color=color)
-        if centrada:
-            item.setTextAlignment(int(Qt.AlignCenter))
+    def _celda(texto: str, centrada: bool = False, color: Optional[str] = None, apagado: bool = False,
+               orden: Any = None) -> QTableWidgetItem:
+        """Celda del cuadro: ID, Estado y contadores centrados, el resto a la izquierda, como en el Cuadro de Metas.
+        `orden` es la clave con la que se ordena al hacer clic en el encabezado."""
+        item = _ItemCuadro(texto)
+        item.setFlags(Qt.ItemIsEnabled)
+        item.setTextAlignment(int(Qt.AlignCenter) if centrada else _IZQUIERDA)
+        if color:
+            item.setData(ROL_COLOR, color)
+        if apagado:
+            item.setData(ROL_APAGADO, True)
+        if orden is not None:
+            item.setData(ROL_ORDEN, orden)
         return item
+
+    def _tras_ordenar(self, *_):
+        """Después de llenar o de ordenar por encabezado: `numeros` / `orden` siguen a las filas, el «#» vuelve a ser 1..n
+        (la posición, como el encabezado vertical del Cuadro) y la fila elegida se sigue marcando."""
+        tabla = self.tabla
+        numeros = []
+        for fila in range(tabla.rowCount()):
+            item = tabla.item(fila, COL_HIST_NUMERO)
+            if item is None:
+                return                                   # a medias (se está llenando)
+            numeros.append(int(item.text()))
+        self.numeros = numeros
+        self.orden = [self.resultados[n] for n in numeros]
+        modelo = tabla.model()
+        modelo.blockSignals(True)                         # renumerar no debe volver a ordenar
+        for fila in range(len(numeros)):
+            tabla.item(fila, 0).setText(str(fila + 1))
+        modelo.blockSignals(False)
+        self.delegado.fila_resaltada = -1
+        self._marcar_elegida()
 
     def celda(self, fila: int, columna: int) -> Tuple[str, Optional[str], Optional[str]]:
         """(texto, segunda línea, color del chip) de una celda de la tabla; lo que no tiene es None."""
@@ -2563,9 +2653,14 @@ class VistaHistorico(QScrollArea):
         self._al_filtrar()
 
     def _exportar(self, *_):
-        """«📥 Exportar Metas a Excel»: el libro del Cuadro con las filas filtradas, en el orden de los datos (por N.º)."""
+        """«📥 Exportar Metas a Excel»: el libro del Cuadro con las filas filtradas, en el orden de los datos (por N.º,
+        no el del clic en el encabezado), con los mismos diálogos y avisos que el Cuadro de Metas."""
+        if not self.numeros:                              # el botón está deshabilitado; por si se llamara de otra forma
+            QMessageBox.information(self, "Exportar", "No hay datos para exportar.")
+            return
         filas = sorted((self.resultados[n].cuadro for n in self.numeros), key=lambda f: f.numero)
-        _exportar_excel(self, exportacion.nombre_archivo_cuadro(ahora_actual()), lambda: exportacion.tabla_cuadro(filas))
+        _exportar_como_el_cuadro(self, exportacion.nombre_archivo_cuadro(ahora_actual()),
+                                 lambda: exportacion.tabla_cuadro(filas))
 
     def _al_entrar_en_fila(self, indice):
         self.delegado.fila_resaltada = indice.row()
@@ -2578,8 +2673,10 @@ class VistaHistorico(QScrollArea):
         return super().eventFilter(objeto, evento)
 
     def _al_clic_en_fila(self, fila: int, _columna: int):
-        if 0 <= fila < len(self.numeros):
-            self.seleccionar(self.numeros[fila])
+        """Elige la Infoplaza de la fila clicada leyendo su N.º de la propia fila (correcto aunque se haya ordenado)."""
+        item = self.tabla.item(fila, COL_HIST_NUMERO)
+        if item is not None:
+            self.seleccionar(int(item.text()))
 
 
 # ---------------------------------------------------------------------------

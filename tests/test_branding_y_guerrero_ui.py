@@ -462,7 +462,8 @@ class ManualGuerreroCuadroDeMetasTest(unittest.TestCase):
     def test_dice_donde_vive_ahora_el_cuadro(self):
         self.assertIn("Histórico 2025–2026", self.HTML)
         self.assertIn("Cuadro final nacional 2025–2026", self.HTML)
-        self.assertIn("Exportar metas a Excel", self.HTML)
+        self.assertIn("Exportar Metas a Excel", self.HTML)          # el texto exacto del botón (`TEXTO_EXPORTAR_CUADRO`)
+        self.assertNotIn("Exportar metas a Excel", self.HTML)
 
     def test_ya_no_describe_un_menu_cuadro_de_metas(self):
         import re

@@ -186,6 +186,27 @@ def tabla_cuadro(filas: Sequence[Any]) -> TablaExcel:
 # ---------------------------------------------------------------------------
 # Guardado
 # ---------------------------------------------------------------------------
+def guardar_excel_cuadro(tabla: TablaExcel, ruta) -> Path:
+    """Escribe la hoja del cuadro final tal como la deja el Cuadro de Metas real (pandas + openpyxl): encabezado simple
+    (sin negrita, relleno ni alineación), sin panel inmovilizado ni anchos de columna; solo el formato `0.00%` de «Progreso (%)»."""
+    from openpyxl import Workbook
+
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = tabla.hoja
+    hoja.append(list(tabla.encabezados))
+    for fila in tabla.filas:
+        hoja.append(list(fila))
+    for c, formato in enumerate(tabla.formatos, 1):
+        if formato is None:
+            continue
+        for r in range(2, hoja.max_row + 1):
+            hoja.cell(r, c).number_format = formato
+    ruta = Path(ruta)
+    libro.save(str(ruta))
+    return ruta
+
+
 def guardar_excel(tabla: TablaExcel, ruta) -> Path:
     """Escribe la hoja en `ruta` (.xlsx) y devuelve la ruta; si falla, la excepción llega a quien llama."""
     from openpyxl import Workbook
