@@ -1157,5 +1157,157 @@ class HilosTest(Base):
         self.assertFalse(getattr(w, "_is_pulling_from_cloud", False))
 
 
+class VerificadorGapsTest(Base):
+    """Huecos que halló la verificación independiente de T14 (S15)."""
+
+    def test_error_en_el_hilo_no_deja_cargando_visible(self):
+        w = self.crear(configurar=_nube_completa)
+        self.db.save_informe_cuatrimestral_local.side_effect = RuntimeError("disco lleno")
+        w.refresh_infoplaza()
+        self.esperar()
+        # el encabezado queda como con la carga síncrona que falla después de leer el catálogo
+        self.assertNotIn("argando", w.lbl_infoplaza_info.text())
+        self.assertTrue(w.lbl_infoplaza_info.isHidden())
+        self.assertIn("613 - El Carate", w.lbl_titulo.text())
+        self.assertEqual(w.infoplaza_info.get("nombre"), "El Carate")
+        self.assertFalse(getattr(w, "_is_pulling_from_cloud", False))
+
+    def test_error_inesperado_al_aplicar_tampoco_deja_cargando_visible(self):
+        w = self.crear(configurar=_nube_completa)
+        with patch.object(informe.InformeCuatrimestralWidget, "_pintar_informe",
+                          side_effect=RuntimeError("tabla rota")):
+            w.refresh_infoplaza()
+            self.esperar()
+        self.assertNotIn("argando", w.lbl_infoplaza_info.text())
+        self.assertFalse(getattr(w, "_is_pulling_from_cloud", False))
+
+    def test_repetido_sin_infoplaza_libera_el_bloqueo_de_subidas(self):
+        w = self.crear(configurar=_nube_completa)
+        self.nube.retardo = 0.05
+        w.refresh_infoplaza()
+        self.main_app.current_username = None
+        w.refresh_infoplaza()
+        self.esperar()
+        self.assertIsNone(w.infoplaza_id)
+        self.assertFalse(getattr(w, "_is_pulling_from_cloud", False))
+        self.assertEqual(getattr(w, "_refresco_hilos", []), [])
+
+
+class EsperaAlSalirTest(Base):
+    def test_el_modulo_registra_la_espera_de_los_hilos_vivos_al_salir(self):
+        self.assertTrue(informe._ESPERA_AL_SALIR_REGISTRADA)
+        registrados = []
+        informe._registrar_espera_al_salir(registrados.append)
+        self.assertEqual(registrados, [informe._esperar_hilos_refresco])
+
+    def test_espera_a_los_hilos_vivos_y_vuelve_dentro_del_limite(self):
+        from PyQt5.QtCore import QThread
+
+        class Dormilon(QThread):
+            def __init__(self, segundos):
+                super().__init__()
+                self.segundos = segundos
+
+            def run(self):
+                time.sleep(self.segundos)
+
+        corto, largo = Dormilon(0.3), Dormilon(1.5)
+        self.addCleanup(largo.wait)
+        self.addCleanup(corto.wait)
+        informe._HILOS_REFRESCO_VIVOS.update({corto, largo})
+        self.addCleanup(informe._HILOS_REFRESCO_VIVOS.discard, corto)
+        self.addCleanup(informe._HILOS_REFRESCO_VIVOS.discard, largo)
+        corto.start()
+        largo.start()
+        t0 = time.perf_counter()
+        informe._esperar_hilos_refresco(500)
+        espera = time.perf_counter() - t0
+        self.assertFalse(corto.isRunning(), "no esperó al hilo corto")
+        self.assertTrue(largo.isRunning(), "el hilo largo no debía haber terminado")
+        self.assertLess(espera, 1.0, f"superó el límite: {espera:.2f} s")
+        self.assertGreaterEqual(espera, 0.25)
+
+    def test_el_limite_por_defecto_es_de_15_segundos(self):
+        self.assertEqual(informe.ESPERA_HILOS_REFRESCO_MS, 15000)
+
+    def test_sin_hilos_vuelve_enseguida(self):
+        t0 = time.perf_counter()
+        informe._esperar_hilos_refresco()
+        self.assertLess(time.perf_counter() - t0, 0.2)
+
+
+class AnalizarItemnameCargadoTest(Base):
+    """`analizar_itemname` se toma del módulo principal ya cargado: no se vuelve a ejecutar ADA_Nova.py en el hilo."""
+
+    @staticmethod
+    def _tabla():
+        import pandas as pd
+        return pd.DataFrame({"DATETIME": ["2026-09-03 10:00:00", "2026-10-04 11:00:00"],
+                             "USERNAME": ["613", "613"], "ITEMNAME": ["a", "b"]})
+
+    @staticmethod
+    def _modulo(nombre, marca):
+        import types
+        modulo = types.ModuleType(nombre)
+
+        def analizar(df):
+            df["SEXO"] = marca
+            df["TIPO U"] = "P"
+            return df
+        modulo.analizar_itemname = analizar
+        return modulo
+
+    def _visitas(self, w, modulos):
+        with patch.dict(sys.modules, modulos), \
+                patch("pandas.read_sql_query", lambda *a, **k: self._tabla()):
+            return w._obtener_dataframe_visitas(2026)
+
+    def test_usa_el_del_main_ya_cargado_sin_importar_ada_nova(self):
+        w = self.crear(configurar=_nube_completa)
+        importados = []
+        real_import = builtins.__import__
+
+        def espia(nombre, *a, **k):
+            if nombre == "ADA_Nova":
+                importados.append(nombre)
+            return real_import(nombre, *a, **k)
+        with patch.object(builtins, "__import__", espia):
+            df = self._visitas(w, {"__main__": self._modulo("__main__", "DE_MAIN")})
+        self.assertEqual(list(df["SEXO"]), ["DE_MAIN", "DE_MAIN"])
+        self.assertEqual(importados, [])
+
+    def test_si_main_no_lo_tiene_usa_el_modulo_ada_nova_ya_cargado(self):
+        w = self.crear(configurar=_nube_completa)
+        df = self._visitas(w, {"ADA_Nova": self._modulo("ADA_Nova", "DE_ADA_NOVA")})
+        self.assertEqual(list(df["SEXO"]), ["DE_ADA_NOVA", "DE_ADA_NOVA"])
+
+    def test_main_tiene_prioridad_sobre_ada_nova(self):
+        w = self.crear(configurar=_nube_completa)
+        df = self._visitas(w, {"__main__": self._modulo("__main__", "MAIN"),
+                               "ADA_Nova": self._modulo("ADA_Nova", "OTRO")})
+        self.assertEqual(list(df["SEXO"]), ["MAIN", "MAIN"])
+
+    def test_sin_ninguno_cargado_importa_ada_nova_como_antes(self):
+        w = self.crear(configurar=_nube_completa)
+        importados = []
+        real_import = builtins.__import__
+        falso = self._modulo("ADA_Nova", "IMPORTADO")
+
+        def espia(nombre, globs=None, locs=None, fromlist=(), level=0):
+            if nombre == "ADA_Nova":
+                importados.append(nombre)
+                return falso
+            return real_import(nombre, globs, locs, fromlist, level)
+        principal = sys.modules.get("__main__")
+        sin_attr = principal is None or not hasattr(principal, "analizar_itemname")
+        self.assertTrue(sin_attr)
+        with patch.dict(sys.modules), patch.object(builtins, "__import__", espia):
+            sys.modules.pop("ADA_Nova", None)
+            with patch("pandas.read_sql_query", lambda *a, **k: self._tabla()):
+                df = w._obtener_dataframe_visitas(2026)
+        self.assertEqual(importados, ["ADA_Nova"])
+        self.assertEqual(list(df["SEXO"]), ["IMPORTADO", "IMPORTADO"])
+
+
 if __name__ == "__main__":
     unittest.main()

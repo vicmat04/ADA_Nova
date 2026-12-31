@@ -7,6 +7,7 @@ Sombra, responsive, soporte para Modo Claro / Oscuro, cálculo de rendimiento,
 sincronización con Supabase y respaldo/restauración cloud post-formateo.
 """
 
+import atexit
 import os
 import sys
 import re
@@ -386,6 +387,20 @@ class InformeCuatrimestralTiraMesesThread(QThread):
         self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, datos, error)
 
 
+def _analizar_itemname_cargado():
+    """`analizar_itemname` del módulo principal ya cargado (`__main__` o `ADA_Nova`).
+
+    `from ADA_Nova import ...` vuelve a ejecutar ADA_Nova.py como un segundo módulo (en el exe, con TeeLogger y
+    faulthandler) y retiene el cerrojo de importación varios segundos: solo se usa si ninguno de los dos lo tiene.
+    """
+    for nombre in ("__main__", "ADA_Nova"):
+        funcion = getattr(sys.modules.get(nombre), "analizar_itemname", None)
+        if callable(funcion):
+            return funcion
+    from ADA_Nova import analizar_itemname
+    return analizar_itemname
+
+
 _SIN_PRECALCULAR = object()   # «nadie calculó aún las visitas»: se leen de SQLite como siempre
 
 # Los hilos de refresco no son hijos del widget: si el widget se destruye con la descarga en curso, el QThread
@@ -396,6 +411,38 @@ _HILOS_REFRESCO_VIVOS = set()
 def _liberar_hilo_refresco(hilo):
     _HILOS_REFRESCO_VIVOS.discard(hilo)
     hilo.deleteLater()
+
+
+ESPERA_HILOS_REFRESCO_MS = 15000   # límite total de la espera al salir (mismo patrón que `metas2027_module._esperar_hilos`)
+
+
+def _esperar_hilos_refresco(limite_ms: int = ESPERA_HILOS_REFRESCO_MS) -> None:
+    """Al salir del intérprete espera (como mucho `limite_ms` en total) a los hilos de refresco que sigan corriendo.
+
+    Destruir un QThread que corre aborta el proceso; si una descarga sigue colgada pasado el límite, se sale igual.
+    """
+    fin = time.monotonic() + limite_ms / 1000.0
+    for hilo in list(_HILOS_REFRESCO_VIVOS):
+        try:
+            if hilo.isRunning():
+                restante = int((fin - time.monotonic()) * 1000)
+                if restante <= 0:
+                    break
+                hilo.wait(restante)
+        except RuntimeError:        # el objeto C++ ya no existe
+            pass
+
+
+_ESPERA_AL_SALIR_REGISTRADA = False
+
+
+def _registrar_espera_al_salir(registrar=atexit.register) -> None:
+    global _ESPERA_AL_SALIR_REGISTRADA
+    registrar(_esperar_hilos_refresco)
+    _ESPERA_AL_SALIR_REGISTRADA = True
+
+
+_registrar_espera_al_salir()
 
 
 def traer_datos_informe(infoplaza_id, anio: int, cuatrimestre: int, forzar_nube: bool, info_actual) -> Dict[str, Any]:
@@ -485,8 +532,8 @@ class InformeCuatrimestralRefreshThread(QThread):
         self.visitas = visitas
 
     def run(self):
+        info = None
         try:
-            info = None
             try:
                 encontrada, err = supabase_manager.get_infoplaza(int(self.infoplaza_id))
                 if encontrada and not err:
@@ -499,7 +546,7 @@ class InformeCuatrimestralRefreshThread(QThread):
                 resultado["df_visitas"] = self.visitas(self.anio)
         except Exception as e:
             traceback.print_exc()
-            resultado = {"error": str(e) or e.__class__.__name__}
+            resultado = {"error": str(e) or e.__class__.__name__, "info": info}
         self.datos_listos.emit(str(self.infoplaza_id), self.anio, self.cuatrimestre, resultado)
 
 
@@ -4450,6 +4497,8 @@ class InformeCuatrimestralWidget(QWidget):
         self._resolver_infoplaza_id()
 
         if not self.infoplaza_id:
+            # un repetido que ya no encuentra Infoplaza: nada se está cargando, las subidas no quedan bloqueadas
+            self._is_pulling_from_cloud = False
             self.actualizar_encabezado_titulo()
             self._limpiar_interfaz_completa()
             return
@@ -4488,12 +4537,13 @@ class InformeCuatrimestralWidget(QWidget):
             self._iniciar_refresco()
             return
         try:
+            if resultado.get("info"):
+                self.infoplaza_info = resultado["info"]
+            # también tras un error: el encabezado queda como con la carga síncrona (nombre, sin «Cargando»)
+            self.actualizar_encabezado_titulo()
             if resultado.get("error"):
                 print(f"[INFORME_REFRESH_WARN] Error cargando el informe en segundo plano: {resultado['error']}")
                 return
-            if resultado.get("info"):
-                self.infoplaza_info = resultado["info"]
-            self.actualizar_encabezado_titulo()
             self._aplicar_datos_informe(resultado)
         except Exception:
             traceback.print_exc()
@@ -5921,8 +5971,7 @@ class InformeCuatrimestralWidget(QWidget):
                 df_cuat = df[df['DATETIME'].dt.year == anio].copy()
                 if not df_cuat.empty and ('SEXO' not in df_cuat.columns or 'TIPO U' not in df_cuat.columns) and 'ITEMNAME' in df_cuat.columns:
                     try:
-                        from ADA_Nova import analizar_itemname
-                        df_cuat = analizar_itemname(df_cuat)
+                        df_cuat = _analizar_itemname_cargado()(df_cuat)
                     except Exception:
                         pass
                 return df_cuat

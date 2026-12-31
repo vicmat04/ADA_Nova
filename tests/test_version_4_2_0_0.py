@@ -171,10 +171,15 @@ class ManualGeneralSinModoGuerreroTest(unittest.TestCase):
             for pestana in PESTANAS:
                 self.assertIn(pestana, texto)
 
-    def test_conserva_los_finales_de_linea_crlf(self):
+    def test_conserva_los_finales_de_linea_consistentes(self):
+        # Los blobs versionados son LF; con core.autocrlf el árbol de trabajo queda en CRLF. Cualquiera de los dos
+        # sirve, pero no mezclados (una edición a mano que deja líneas con otro final).
         for ruta in ("manual para ADA 4.0.md", "manualADA4.html"):
             datos = (RAIZ / ruta).read_bytes()
-            self.assertEqual(datos.count(b"\n"), datos.count(b"\r\n"), ruta)
+            crlf = datos.count(b"\r\n")
+            lf_solos = datos.count(b"\n") - crlf
+            self.assertEqual(datos.count(b"\r") - crlf, 0, f"{ruta}: hay CR sueltos")
+            self.assertTrue(crlf == 0 or lf_solos == 0, f"{ruta}: finales mezclados ({crlf} CRLF y {lf_solos} LF)")
 
 
 class ManualGuerreroTest(unittest.TestCase):
