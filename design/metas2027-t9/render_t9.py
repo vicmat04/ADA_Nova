@@ -3,7 +3,9 @@
 Genera en esta carpeta, en tema oscuro y claro (sufijos «-oscuro» / «-claro»):
   hist-dinamizador-*.png         Dinamizador: su resultado (avance final, metas, reportes por mes)
   hist-guerrero-*.png            Modo Guerrero sin Infoplaza elegida («Seleccione una Infoplaza…») y el cuadro nacional
-  hist-guerrero-seleccion-*.png  ... regional «Chiriquí», búsqueda «a» y una fila elegida (su resultado arriba)
+                                 (el «Cuadro de Metas»: ID, Infoplaza, Regional, Provincia, Progreso (%), Estado, Meses
+                                 Subidos, Metas al 100%; filtros Regional / Provincia / Buscar y «Exportar Metas a Excel»)
+  hist-guerrero-seleccion-*.png  ... regional «Chiriquí», provincia «Bocas del Toro», búsqueda «a» y una fila elegida
 
 También imprime cuánto tarda en pintarse y en filtrarse el cuadro de 431 Infoplazas.
 
@@ -38,6 +40,8 @@ import metas2027_module as modulo  # noqa: E402
 
 HOY = date(2026, 12, 30)
 REGIONALES = ["Chiriquí", "Los Santos", "Panamá", "Veraguas"]
+PROVINCIAS = {"Chiriquí": ("Chiriquí", "Bocas del Toro"), "Los Santos": ("Los Santos", "Herrera"),
+              "Panamá": ("Panamá", "Panamá Oeste"), "Veraguas": ("Veraguas", "Coclé")}
 NOMBRES = ["Alanje", "Boquete", "El Carate", "Tonosí", "Soná Norte", "Las Tablas", "Macaracas", "Chitré", "Penonomé",
            "La Chorrera", "Capira", "Tolé", "David Este", "Bugaba", "Santiago", "Atalaya", "Pedasí", "Guararé",
            "Los Pozos", "Natá"]
@@ -48,8 +52,9 @@ VALOR_613 = {"pv_usuario": 92, "pv_dinamizador": 20, "virtuales": 45, "otras_cap
 REPORTES_613 = ("2025_11", "2025_12", "2026_02", "2026_03", "2026_04", "2026_05", "2026_06", "2026_08")
 
 
-def fila(numero, nombre, regional, logrado=None, valores=None, reportes=(), puesto=1, total=1, avance=None):
-    f = {"infoplaza_numero": numero, "nombre_infoplaza": nombre, "regional": regional, "provincia_comarca": regional}
+def fila(numero, nombre, regional, logrado=None, valores=None, reportes=(), puesto=1, total=1, avance=None, provincia=None):
+    f = {"infoplaza_numero": numero, "nombre_infoplaza": nombre, "regional": regional,
+         "provincia_comarca": provincia or regional}
     for m in datos_.HISTORICO_METAS:
         f[f"{m.clave}_valor"] = (valores or {}).get(m.clave, 0)
         f[f"{m.clave}_logrado"] = (logrado or {}).get(m.clave, 0)
@@ -72,7 +77,9 @@ def muestra(n):
         logrado["bonus"] = max(0.0, avance - 100)
         valores = {m.clave: round(logrado[m.clave] / m.peso * m.meta_total, 1) if not m.bonus else int(logrado["bonus"] > 0)
                    for m in datos_.HISTORICO_METAS}
-        filas.append(fila(numero, nombre, REGIONALES[i % 4], logrado, valores, reportes, 1 + i % 9, 9, avance))
+        regional = REGIONALES[i % 4]
+        filas.append(fila(numero, nombre, regional, logrado, valores, reportes, 1 + i % 9, 9, avance,
+                          provincia=PROVINCIAS[regional][(i // 4) % 2]))
     return filas
 
 
@@ -155,6 +162,7 @@ def main():
         foto(w, "hist-guerrero", sufijo)
         v = w.pagina("hist").cuerpo()
         v.combo_regional.setCurrentIndex(v.combo_regional.findText("Chiriquí"))
+        v.combo_provincia.setCurrentIndex(v.combo_provincia.findText("Bocas del Toro"))
         v.buscador.setText("a")
         v.seleccionar(v.numeros[1])
         foto(w, "hist-guerrero-seleccion", sufijo)

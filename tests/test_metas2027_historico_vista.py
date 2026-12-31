@@ -42,7 +42,7 @@ NOMBRES_METAS = ["Plataformas Virtuales - Usuarios", "Plataformas Virtuales - Di
                  "Día de las Buenas Acciones", "Día del Internet"]
 PESOS = ["10 %", "10 %", "15 %", "15 %", "10 %", "7.5 %", "7.5 %", "15 %", "5 %", "5 %"]
 MESES = ["Nov 25", "Dic 25", "Ene 26", "Feb 26", "Mar 26", "Abr 26", "May 26", "Jun 26", "Jul 26", "Ago 26"]
-ENCABEZADOS = ["#", "N.º", "Infoplaza", "Regional", "Puesto regional", "Avance final"]
+ENCABEZADOS = ["#", "ID", "Infoplaza", "Regional", "Provincia", "Progreso (%)", "Estado", "Meses Subidos", "Metas al 100%"]   # los del «Cuadro de Metas» (pedido 2026-12-30)
 REGIONALES = ["Chiriquí", "Los Santos", "Panamá", "Veraguas"]
 
 
@@ -381,19 +381,18 @@ class GuerreroTablaTest(HistBase):
         self.assertEqual(self.columna(v, 0)[:3] + self.columna(v, 0)[-1:], ["1", "2", "3", "431"])
 
     def test_celdas_de_una_fila(self):
+        """Las celdas son las del Cuadro de Metas (el detalle está en `test_metas2027_historico_cuadro.py`)."""
         filas = [fila(7, "Alanje", "Chiriquí", avance=95.0, puesto=1, total=139),
                  fila(4, "Tonosí", "Los Santos", avance=95.0, puesto=2, total=104),
                  fila(9, "Soná", "Veraguas", avance=61.5, puesto=3, total=80),
                  fila(2, "Boquete", "Chiriquí", avance=12.0, puesto=40, total=139)]
         v = self.vista(self.abrir_gue(filas))
         self.assertEqual(v.numeros, [4, 7, 9, 2])                       # empate 95.0: 4 antes que 7
-        self.assertEqual(v.celda(0, 2)[0], "Tonosí")
-        self.assertEqual(v.celda(0, 3)[0], "Los Santos")
-        self.assertEqual(v.celda(0, 4)[0], "2 de 104")
-        self.assertEqual(v.celda(0, 5), ("95.0 %", None, VERDE))
-        self.assertEqual(v.celda(2, 5), ("61.5 %", None, AMBAR))
-        self.assertEqual(v.celda(3, 5), ("12.0 %", None, ROJO))
-        self.assertEqual(self.columna(v, 4), ["2 de 104", "1 de 139", "3 de 80", "40 de 139"])
+        self.assertEqual([v.celda(0, c)[0] for c in range(9)],
+                         ["1", "4", "Tonosí", "Los Santos", "Los Santos", "95.0%", "EXCELENTE", "0/10", "0/10"])
+        self.assertEqual(self.columna(v, 5), ["95.0%", "95.0%", "61.5%", "12.0%"])
+        self.assertEqual(self.columna(v, 6), ["EXCELENTE", "EXCELENTE", "BUENO", "NECESITA ATENCION"])
+        self.assertEqual(self.columna(v, 4), ["Los Santos", "Chiriquí", "Veraguas", "Chiriquí"])    # la provincia, no el puesto
 
     def test_sin_seleccion_el_resultado_muestra_guion_y_la_indicacion(self):
         v = self.vista(self.abrir_gue())
@@ -414,11 +413,11 @@ class GuerreroTablaTest(HistBase):
         from PyQt5.QtWidgets import QPushButton
         v = self.vista(self.abrir_gue(nacional(20)))
         self.assertEqual(v.tabla.editTriggers(), v.tabla.NoEditTriggers)
-        self.assertEqual([b.text() for b in v.findChildren(QPushButton)], [])
+        self.assertEqual([b.text() for b in v.findChildren(QPushButton)], ["🧹 Limpiar", "📥 Exportar Metas a Excel"])   # nada edita ni escribe en la nube
 
     def test_pie_con_conteo_y_ayuda(self):
         v = self.vista(self.abrir_gue())
-        self.assertEqual(v.lbl_conteo.text(), "431 de 431 Infoplazas")
+        self.assertEqual(v.lbl_conteo.text(), "Mostrando 431 de 431 infoplazas")
         self.assertEqual(v.lbl_hint.text(), "Clic en una fila para ver el resultado de esa Infoplaza.")
 
     def test_pintado_de_431_filas_es_fluido(self):
@@ -440,9 +439,9 @@ class GuerreroTablaTest(HistBase):
 class GuerreroFiltrosTest(HistBase):
     def test_regional_y_buscador(self):
         v = self.vista(self.abrir_gue())
-        self.assertEqual(v.buscador.placeholderText(), "Buscar Infoplaza o N.º")
+        self.assertEqual(v.buscador.placeholderText(), "Nombre o # Infoplaza")
         self.assertEqual([v.combo_regional.itemText(i) for i in range(v.combo_regional.count())],
-                         ["Todas las regionales"] + sorted(REGIONALES, key=str.casefold))
+                         ["TODAS"] + sorted(REGIONALES))
 
     def test_filtrar_por_regional_conserva_el_orden_y_reenumera(self):
         filas = nacional()
@@ -453,7 +452,7 @@ class GuerreroFiltrosTest(HistBase):
         self.assertEqual(v.tabla.rowCount(), len(esperado))
         self.assertEqual(self.columna(v, 0)[:3], ["1", "2", "3"])
         self.assertEqual(set(self.columna(v, 3)), {"Panamá"})
-        self.assertEqual(v.lbl_conteo.text(), f"{len(esperado)} de 431 Infoplazas")
+        self.assertEqual(v.lbl_conteo.text(), f"Mostrando {len(esperado)} de 431 infoplazas")
 
     def test_buscar_por_nombre_o_numero_sin_distinguir_mayusculas(self):
         filas = nacional()

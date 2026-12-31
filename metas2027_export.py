@@ -17,6 +17,7 @@ Reglas del libro (D11-D13):
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 
@@ -29,6 +30,10 @@ FORMATO_PORCENTAJE = '0.0" %"'
 FORMATO_ENTERO = "0"
 HOJA_NACIONAL = "Vista nacional"
 HOJA_ACUMULADO = "Acumulado"
+HOJA_CUADRO = "Metas"                           # la hoja del «Cuadro de Metas» (`MetasTableView.exportar_excel`)
+FORMATO_CUADRO_PROGRESO = "0.00%"               # el que el Cuadro pone a «Progreso (%)» (la celda guarda la fracción)
+ENCABEZADOS_CUADRO = ("ID", "Infoplaza", "Regional", "Provincia", "Progreso (%)", "Estado", "Meses Subidos", "Total Meses",
+                      "Metas al 100%", "Total Metas")
 
 # Posiciones de las columnas de la tabla de «Vista nacional» (S10, L15): #, N.º, Infoplaza, Regional, Presenc., Virtual,
 # Formac., Activ., Redes, Desafío, Total mes.
@@ -78,6 +83,11 @@ def nombre_archivo_acumulado(desde: Tuple[int, int], hasta: Tuple[int, int], reg
     if desde == hasta:
         return f"{prefijo}{_mes_anio(desde)}.xlsx"
     return f"{prefijo}{_mes_anio(desde)}_a_{_mes_anio(hasta)}.xlsx"
+
+
+def nombre_archivo_cuadro(ahora: datetime) -> str:
+    """«Metas_ADA_2025_2026_20261230_1507.xlsx»: el patrón `Metas_ADA_{AAAAMMDD_HHMM}` del Cuadro de Metas más el período."""
+    return f"Metas_ADA_2025_2026_{ahora.strftime('%Y%m%d_%H%M')}.xlsx"
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +161,26 @@ def tabla_acumulado(filas_acumulado: Sequence[Any], encabezados: Sequence[str]) 
         valores += [f"{a.meses_maximo} de {a.n_meses}", _pct(a.promedio_decimas)]
         filas.append(tuple(valores))
     return TablaExcel(HOJA_ACUMULADO, tuple(encabezados), tuple(filas), tuple(formatos))
+
+
+def tabla_cuadro(filas: Sequence[Any]) -> TablaExcel:
+    """Hoja «Metas» del cuadro final 2025–2026: el mismo libro que exporta el Cuadro de Metas, desde lo congelado.
+
+    `filas` son `metas2027_datos.FilaCuadro` (ya filtradas), en el orden en que se exportan: el Cuadro exporta sus
+    filas en el orden de los datos, no en el de la pantalla. Columnas: ID, Infoplaza, Regional, Provincia,
+    «Progreso (%)» (fracción con formato `0.00%`), Estado, Meses Subidos, Total Meses, Metas al 100%, Total Metas y,
+    a continuación, las columnas de la hoja de origen (los 10 meses «Sí»/«No» y la cantidad de cada meta y del bonus).
+    No lleva ningún dato de personas. Sin filas solo quedan las diez columnas base (la vista no deja exportar así).
+    """
+    columnas_hoja = tuple(h for h, _ in filas[0].reportes + filas[0].cantidades) if filas else ()
+    encabezados = ENCABEZADOS_CUADRO + columnas_hoja
+    formatos = tuple(FORMATO_CUADRO_PROGRESO if h == "Progreso (%)" else None for h in encabezados)
+    registros = []
+    for f in filas:
+        base = (f.numero, f.nombre, f.regional, f.provincia, round(f.avance_decimas / 1000, 6), f.estado_texto,
+                f.meses_subidos, f.meses_total, f.metas_completas, f.metas_total)
+        registros.append(base + tuple(v for _, v in f.reportes) + tuple(v for _, v in f.cantidades))
+    return TablaExcel(HOJA_CUADRO, encabezados, tuple(registros), formatos)
 
 
 # ---------------------------------------------------------------------------

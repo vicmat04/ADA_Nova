@@ -28,6 +28,7 @@ Histórico 2025-26 (T3/T9, copia fija en Supabase; solo GET)
     HISTORICO_TABLA, HISTORICO_METAS, HISTORICO_MESES        constantes del cierre 2025-26
     cargar_historico(manager=None, infoplaza_numero=None)    -> (filas | None, error)
     CargaHistoricoThread(numero=None, manager=None)          -> QThread; señal datos_listos(filas | None, error)
+    estado_cuadro(avance_decimas) / fila_cuadro(fila)        -> reglas del «Cuadro de Metas» sobre lo congelado (puras)
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -279,6 +280,97 @@ def cargar_historico(manager=None, infoplaza_numero=None) -> Tuple[Optional[List
     if not filas and infoplaza_numero is None:
         return None, f"{HISTORICO_TABLA}: la tabla está vacía (falta importar el histórico 2025-26)"
     return filas, None
+
+
+# ---------------------------------------------------------------------------
+# «Cuadro de Metas» sobre lo congelado (pedido del 2026-12-30)
+# ---------------------------------------------------------------------------
+# El cuadro final nacional del Histórico es el «Cuadro de Metas» de siempre (Progreso, Estado, Meses Subidos, Metas al
+# 100%) calculado con la copia fija. Las reglas son las de `metas_calculator.MetasCalculator`, sin tocar ese módulo:
+#   * Progreso = suma de los puntos logrados de las 11 metas (con el bonus), un decimal = `avance_final` de la tabla.
+#   * Estado: «excelente» si el progreso llega a 8 puntos por mes vencido, «bueno» si llega a 5, si no «necesita atención».
+#     Con el período cerrado el Cuadro cuenta el último mes completado (`get_mes_actual` se queda en el mes 10, así que
+#     hay 9 meses vencidos): 72 y 45. Aquí quedan fijos, sin reloj, para que no cambien con el calendario.
+#   * Meses Subidos = meses con reporte de los 10 del período; Metas al 100% = metas normales (sin el bonus) cuya
+#     cantidad alcanza la meta total, de 10.
+CUADRO_PUNTOS_EXCELENTE_POR_MES = 8
+CUADRO_PUNTOS_BUENO_POR_MES = 5
+CUADRO_MESES_VENCIDOS = len(HISTORICO_MESES) - 1
+CUADRO_UMBRAL_EXCELENTE_DECIMAS = CUADRO_MESES_VENCIDOS * CUADRO_PUNTOS_EXCELENTE_POR_MES * 10    # 72.0 %
+CUADRO_UMBRAL_BUENO_DECIMAS = CUADRO_MESES_VENCIDOS * CUADRO_PUNTOS_BUENO_POR_MES * 10            # 45.0 %
+# clave del estado -> (texto de la tabla = clave en mayúsculas con espacios, color del Cuadro)
+CUADRO_ESTADOS: Dict[str, Tuple[str, str]] = {
+    "excelente": ("EXCELENTE", "#28a745"),
+    "bueno": ("BUENO", "#ffc107"),
+    "necesita_atencion": ("NECESITA ATENCION", "#ef5350"),
+}
+
+
+def estado_cuadro(avance_decimas: int) -> str:
+    """Clave del Estado del Cuadro de Metas para un avance final en décimas (720 = 72.0 %)."""
+    if avance_decimas >= CUADRO_UMBRAL_EXCELENTE_DECIMAS:
+        return "excelente"
+    if avance_decimas >= CUADRO_UMBRAL_BUENO_DECIMAS:
+        return "bueno"
+    return "necesita_atencion"
+
+
+def _decimal(valor: Any) -> float:
+    """Número de una celda (PostgREST devuelve NUMERIC como número o como texto); vacío o ilegible = 0."""
+    try:
+        return float(valor or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _numero_hoja(valor: float) -> Any:
+    """Cantidad tal como la deja el Cuadro al exportar: entero si no tiene decimales."""
+    return int(valor) if valor == int(valor) else valor
+
+
+@dataclass(frozen=True)
+class FilaCuadro:
+    """Una Infoplaza del cuadro final: lo que muestra la tabla y lo que lleva el Excel del Cuadro de Metas."""
+    numero: int
+    nombre: str
+    regional: str
+    provincia: str
+    avance_decimas: int
+    meses_subidos: int
+    meses_total: int
+    metas_completas: int
+    metas_total: int
+    reportes: Tuple[Tuple[str, str], ...]        # (mes de la hoja, «Sí» / «No»)
+    cantidades: Tuple[Tuple[str, Any], ...]      # (columna de la hoja, cantidad), las 10 metas y el bonus
+
+    @property
+    def avance(self) -> float:
+        return self.avance_decimas / 10
+
+    @property
+    def estado(self) -> str:
+        return estado_cuadro(self.avance_decimas)
+
+    @property
+    def estado_texto(self) -> str:
+        return CUADRO_ESTADOS[self.estado][0]
+
+    @property
+    def color(self) -> str:
+        return CUADRO_ESTADOS[self.estado][1]
+
+
+def fila_cuadro(fila: Mapping[str, Any]) -> FilaCuadro:
+    """`FilaCuadro` de una fila de `metas_historico_2025_2026` (solo lee; no calcula con el reloj ni con la red)."""
+    reportes = tuple((nombre, "Sí" if fila.get(f"reporte_{sufijo}") else "No") for sufijo, nombre in HISTORICO_MESES)
+    normales = [m for m in HISTORICO_METAS if not m.bonus]
+    completas = sum(_decimal(fila.get(f"{m.clave}_valor")) >= m.meta_total for m in normales)
+    provincia = fila.get("provincia_comarca", fila.get("provincia"))
+    return FilaCuadro(
+        _numero(fila.get("infoplaza_numero")) or 0, str(fila.get("nombre_infoplaza") or ""), str(fila.get("regional") or ""),
+        str(provincia or ""), round(_decimal(fila.get("avance_final")) * 10),
+        sum(1 for _, v in reportes if v == "Sí"), len(reportes), completas, len(normales), reportes,
+        tuple((m.columna_hoja, _numero_hoja(_decimal(fila.get(f"{m.clave}_valor")))) for m in HISTORICO_METAS))
 
 
 # ---------------------------------------------------------------------------
