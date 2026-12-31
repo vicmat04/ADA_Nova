@@ -137,6 +137,31 @@ else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def directorio_base():
+    """Carpeta de los recursos: `sys._MEIPASS` en el .exe (PyInstaller), la del código en desarrollo."""
+    if getattr(sys, 'frozen', False):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def ruta_icono_app():
+    """Ruta del .ico de la aplicación (ventana y barra de tareas) o None si no está empaquetado/presente."""
+    ruta = os.path.join(directorio_base(), 'iconBDVicTor_D.ico')
+    return ruta if os.path.isfile(ruta) else None
+
+
+def aplicar_icono_app(app):
+    """Fija el ícono de todas las ventanas del QApplication; devuelve False (sin tocar nada) si falta el .ico."""
+    ruta = ruta_icono_app()
+    if not ruta:
+        return False
+    icono = QIcon(ruta)
+    if icono.isNull():
+        return False
+    app.setWindowIcon(icono)
+    return True
+
+
 
 from pathlib import Path
 from appdirs import user_data_dir
@@ -5213,6 +5238,7 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
 
         app = QApplication(sys.argv)
+        aplicar_icono_app(app)
 
         # --- CARGAR ARCHIVO DE ESTILOS GLOBAL (QSS) ---
         qss_path = os.path.join(BASE_DIR, 'ada_nova.qss')
@@ -5228,10 +5254,6 @@ if __name__ == "__main__":
         else:
             log_to_file(f"⚠️ Archivo QSS no encontrado en: {qss_path}")
         # ----------------------------------------------
-
-        icon_path = os.path.join(BASE_DIR, 'iconBDVicTor_D.ico')
-        if os.path.exists(icon_path):
-            app.setWindowIcon(QIcon(icon_path))
 
         # 2. Lanzar Splash Premium
         splash = PremiumSplashScreen()
