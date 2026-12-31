@@ -317,10 +317,10 @@ class ManualGuerreroTest(_Base):
     def test_preserve_el_modo_guerrero_sigue_mostrando_sus_controles(self):
         ventana = self.crear_ventana(guerrero=False)
         self.assertFalse(ventana.sidebar.warrior_container.isVisibleTo(ventana))
-        self.assertFalse(ventana.sidebar.btn_cuadro_metas.isVisibleTo(ventana))
         ventana.toggle_guerrero_mode()
         self.assertTrue(ventana.sidebar.warrior_container.isVisibleTo(ventana))
-        self.assertTrue(ventana.sidebar.btn_cuadro_metas.isVisibleTo(ventana))
+        # «Cuadro de Metas» ya no está en el menú (S19): ver SinCuadroDeMetasEnElMenuTest.
+        self.assertFalse(ventana.sidebar.btn_cuadro_metas.isVisibleTo(ventana))
 
 
 # ─────────────────────────── 3. Dinamizador sin menciones al Modo Guerrero ───────────────────────────
@@ -380,6 +380,104 @@ class SinMencionesParaElDinamizadorTest(_Base):
         # Lo que queda está detrás de comprobaciones de modo (se documenta en odd/tasks/metas-2027-etapa2.md, L32).
         self.assertGreater(len(revisados), 100)   # el barrido sí recorre los textos de la ventana
         self.assertEqual(problemas, [])
+
+
+# ─────────────────────────── 4. «Cuadro de Metas» ya no está en el menú (S19) ───────────────────────────
+
+class SinCuadroDeMetasEnElMenuTest(_Base):
+    """El Cuadro de Metas vive ahora en Metas 2027 → «Histórico 2025–2026»; el botón del menú no aparece nunca."""
+
+    BOTONES = {"btn_visitas": ("Dashboard", 0), "btn_facebook": ("Redes Sociales", 1),
+               "btn_metas": ("Metas Mensuales", 2), "btn_informe_cuatrimestral": ("Informe Cuatrimestral", 4),
+               "btn_estadisticas": ("Estadísticas", 5), "btn_metas_2027": ("Metas 2027", 6)}
+
+    @staticmethod
+    def _botones_cuadro_visibles(ventana):
+        return [b for b in ventana.sidebar.findChildren(QAbstractButton)
+                if b.text() == "Cuadro de Metas" and b.isVisibleTo(ventana)]
+
+    def test_con_guerrero_apagado_el_boton_no_aparece(self):
+        ventana = self.crear_ventana(guerrero=False)
+        self.assertEqual(self._botones_cuadro_visibles(ventana), [])
+        self.assertFalse(ventana.sidebar.btn_cuadro_metas.isVisibleTo(ventana))
+
+    def test_con_guerrero_persistido_encendido_el_boton_no_aparece(self):
+        ventana = self.crear_ventana(guerrero=True)
+        self.assertTrue(ventana.sidebar.warrior_container.isVisibleTo(ventana))   # el modo sí está activo
+        self.assertEqual(self._botones_cuadro_visibles(ventana), [])
+        self.assertFalse(ventana.sidebar.btn_cuadro_metas.isVisibleTo(ventana))
+
+    def test_al_alternar_el_modo_el_boton_no_aparece_nunca(self):
+        ventana = self.crear_ventana(guerrero=False)
+        for esperado_modo in (True, False, True):
+            ventana.toggle_guerrero_mode()
+            self.app.processEvents()
+            self.assertEqual(ventana.sidebar.warrior_container.isVisibleTo(ventana), esperado_modo)
+            self.assertEqual(self._botones_cuadro_visibles(ventana), [])
+        ventana.sidebar.toggle_warrior(True)
+        ventana.sidebar.toggle_warrior(False)
+        self.assertEqual(self._botones_cuadro_visibles(ventana), [])
+
+    def test_ningun_texto_visible_del_menu_dice_cuadro_de_metas(self):
+        for guerrero in (False, True):
+            with self.subTest(guerrero=guerrero):
+                ventana = self.crear_ventana(guerrero=guerrero)
+                self.assertFalse([t for t in textos_visibles(ventana) if "cuadro de metas" in t.lower()])
+
+    def test_preserve_los_demas_botones_conservan_texto_e_id(self):
+        for guerrero in (False, True):
+            ventana = self.crear_ventana(guerrero=guerrero)
+            for nombre, (texto, ident) in self.BOTONES.items():
+                boton = getattr(ventana.sidebar, nombre)
+                self.assertEqual(boton.text(), texto, nombre)
+                self.assertEqual(ventana.sidebar.nav_group.id(boton), ident, nombre)
+
+    def test_preserve_visibilidad_de_los_demas_botones(self):
+        ventana = self.crear_ventana(guerrero=False)
+        for nombre in ("btn_visitas", "btn_facebook", "btn_metas", "btn_informe_cuatrimestral", "btn_metas_2027"):
+            self.assertTrue(getattr(ventana.sidebar, nombre).isVisibleTo(ventana), nombre)
+        ventana.toggle_guerrero_mode()
+        for nombre in ("btn_visitas", "btn_facebook", "btn_metas", "btn_informe_cuatrimestral", "btn_metas_2027"):
+            self.assertTrue(getattr(ventana.sidebar, nombre).isVisibleTo(ventana), nombre)
+        self.assertFalse(ventana.sidebar.btn_estadisticas.isVisibleTo(ventana))
+
+    def test_preserve_las_paginas_conservan_su_indice(self):
+        ventana = self.crear_ventana(guerrero=False)
+        self.assertEqual(ventana.pages_widget.count(), 7)
+        for ident, nombre in ((0, "tab_visitas"), (1, "tab_facebook"), (2, "tab_metas"), (3, "tab_cuadro_metas"),
+                              (4, "tab_informe_cuatrimestral"), (5, "tab_estadisticas"), (6, "tab_metas_2027")):
+            self.assertIs(ventana.pages_widget.widget(ident), getattr(ventana, nombre), nombre)
+
+    def test_preserve_navegar_con_los_botones_sigue_cambiando_de_pagina(self):
+        ventana = self.crear_ventana(guerrero=False)
+        for nombre, indice in (("btn_metas", 2), ("btn_informe_cuatrimestral", 4), ("btn_metas_2027", 6),
+                               ("btn_visitas", 0)):
+            getattr(ventana.sidebar, nombre).click()
+            self.assertEqual(ventana.pages_widget.currentIndex(), indice, nombre)
+
+
+class ManualGuerreroCuadroDeMetasTest(unittest.TestCase):
+    HTML = (RAIZ / "manualGuerrero.html").read_text(encoding="utf-8")
+
+    def test_dice_donde_vive_ahora_el_cuadro(self):
+        self.assertIn("Histórico 2025–2026", self.HTML)
+        self.assertIn("Cuadro final nacional 2025–2026", self.HTML)
+        self.assertIn("Exportar metas a Excel", self.HTML)
+
+    def test_ya_no_describe_un_menu_cuadro_de_metas(self):
+        import re
+        plano = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", self.HTML))
+        self.assertNotIn("el menú Cuadro de Metas", plano)
+        self.assertNotIn("Cuadro de Metas: un menú", plano)
+        self.assertNotIn("un menú que aparece solo con el modo encendido", plano)
+        # Solo puede nombrarse para decir que ya no es un menú (donde está ahora).
+        for m in re.finditer(r"Cuadro de Metas", plano):
+            contexto = plano[max(0, m.start() - 120): m.end() + 200]
+            self.assertIn("Histórico 2025–2026", contexto)
+
+    def test_preserve_el_resto_del_manual(self):
+        for texto in ("Manual del Guerrero", "Ctrl + F", "MODO GUERRERO", "Vista nacional", "Informe Cuatrimestral"):
+            self.assertIn(texto, self.HTML)
 
 
 if __name__ == "__main__":

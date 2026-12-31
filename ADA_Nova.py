@@ -1441,7 +1441,8 @@ class Sidebar(QWidget):
         self.btn_facebook = self.create_nav_button("Redes Sociales", QStyle.SP_ComputerIcon, 1)
         self.btn_metas = self.create_nav_button("Metas Mensuales", QStyle.SP_FileDialogListView, 2)
         
-        # Cuadro de Metas (solo visible en Modo Guerrero)
+        # Cuadro de Metas: ya no se muestra en el menú (S19); ahora vive en Metas 2027 → «Histórico 2025–2026».
+        # El botón se conserva oculto para no mover ids/índices de páginas (4/5/6 siguen igual).
         self.btn_cuadro_metas = self.create_nav_button("Cuadro de Metas", QStyle.SP_FileDialogDetailedView, 3)
 
         # Informe Cuatrimestral
@@ -1658,7 +1659,7 @@ class Sidebar(QWidget):
     def toggle_warrior(self, active):
         self.warrior_container.setVisible(active)
         self.btn_manual_guerrero.setVisible(bool(active))
-        self.btn_cuadro_metas.setVisible(active)
+        self.btn_cuadro_metas.setVisible(False)  # S19: nunca aparece, con o sin Modo Guerrero
         
         # [OCULTO HASTA SEGUNDA ORDEN]
         # El usuario ha solicitado ocultar el módulo de Estadísticas Cuatrimestrales.
